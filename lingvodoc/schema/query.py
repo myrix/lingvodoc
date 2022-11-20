@@ -17723,6 +17723,575 @@ class SetValencyAnnotation(graphene.Mutation):
                     'Exception:\n' + traceback_string))
 
 
+class Tsakorpus(graphene.Mutation):
+
+    class Arguments:
+
+        perspective_id = LingvodocID(required = True)
+        debug_flag = graphene.Boolean()
+
+    triumph = graphene.Boolean()
+
+    @staticmethod
+    def process_parser_result(
+        content,
+        debug_flag):
+
+        tag_category_dict = {
+            '1': 'pers',
+            '2': 'pers',
+            '3': 'pers',
+            'A': 'pos',
+            'ADJ': 'pos',
+            'ADJPRO': 'pos',
+            'POST': 'pos',
+            'PART': 'pos',
+            'INTRJ': 'pos',
+            'INTERJ': 'pos',
+            'ADV': 'pos',
+            'ADVPRO': 'pos',
+            'CONJ': 'pos',
+            'CNJ': 'pos',
+            'N': 'pos',
+            'NUM': 'pos',
+            'PREP': 'pos',
+            'PRO': 'pos',
+            'IMIT': 'pos',
+            'PARENTH': 'pos',
+            'PREDIC': 'pos',
+            'PRED': 'pos',
+            'V': 'pos',
+            'rel_n': 'nType',
+            'rel_adj': 'adjType',
+            'topn': 'nType',
+            'famn': 'nType',
+            'anim': 'nType',
+            'hum': 'nType',
+            'supernat': 'nType',
+            'transport': 'nType',
+            'body': 'nType',
+            'persn': 'nType',
+            'patrn': 'nType',
+            'vn': 'nType',
+            'nloc': 'nType',
+            'obl': 'stemType',
+            'dem': 'proType',
+            'pers': 'proType',
+            'refl': 'proType',
+            'abl': 'case',
+            'acc': 'case',
+            'acc0': 'case',
+            'gen': 'case',
+            'gen2': 'case',
+            'nom': 'case',
+            'dat': 'case',
+            'ins': 'case',
+            'loc': 'case',
+            'ill': 'case',
+            'el': 'case',
+            'egr': 'case',
+            'term': 'case',
+            'car': 'case',
+            'app': 'case',
+            'rcs': 'case',
+            'prol': 'case',
+            'adv': 'case',
+            'dms': 'case',
+            'prs': 'tense',
+            'pst': 'tense',
+            'pst2': 'tense',
+            'fut': 'tense',
+            'pl': 'number',
+            'sg': 'number',
+            'ptcp': 'v_form',
+            'cvb': 'v_form',
+            'neg': 'v_form',
+            'perf': 'ptcp_form',
+            'deb': 'v_form',
+            'lim': 'cnv_form',
+            'simult': 'cnv_form',
+            'res': 'cnv_form',
+            'mon': 'cnv_form',
+            'dur': 'cnv_form',
+            'imp': 'v_form',
+            'prh': 'v_form',
+            'inf': 'v_form',
+            'I': 'conjtype',
+            'II': 'conjtype',
+            'iter': 'v_deriv',
+            'act': 'ptcp_form',
+            'pass': 'ptcp_form',
+            'detr': 'v_deriv',
+            'caus': 'v_deriv',
+            'attr': 'attributivizer',
+            'attr_o': 'attributivizer',
+            'attr_em': 'attributivizer',
+            'attr_tem': 'attributivizer',
+            'intensifier': 'case_c',
+            'poss_comp': 'case_c',
+            'case_comp': 'n_deriv',
+            '1sg': 'poss',
+            '2sg': 'poss',
+            '3sg': 'poss',
+            '1pl': 'poss',
+            '2pl': 'poss',
+            '3pl': 'poss',
+            'comp': 'comp',
+            'ord': 'num_deriv',
+            'coll': 'num_deriv',
+            'distr': 'num_deriv',
+            'subj': 'mood',
+            'abbr': 'additional',
+            'rus': 'additional',
+            'oblin': 'n_deriv',
+            'intr': 'v_subcat',
+            'tr': 'v_subcat',
+            'with_instr': 'v_subcat',
+            'with_dat': 'v_subcat',
+            'with_el': 'v_subcat',
+            'with_ill': 'v_subcat',
+            'with_gen2': 'v_subcat',
+            'impers': 'v_subcat',
+            'with_inf': 'v_subcat'}
+
+        re_sentence_end = (
+
+            re.compile(
+                '[.։。?;？!！]*'
+                '["«»‘’“”„‟『』《》]*'
+                '[.։。?;？!！]+'
+                '["«»‘’“”„‟『』《》]*'
+                '[.։。?;？!！]*'))
+
+        language = 'udmurt'
+
+        # Compiling sentence data.
+
+        tag_set = set()
+
+        sentence_list = []
+
+        text_list = []
+        text_length = 0
+
+        token_list = []
+        token_index = 0
+
+        # Processing all extracted paragraphs with their data.
+
+        for (
+            paragraph_index,
+            (paragraph_item_list, check_list, check_flag)) in (
+
+            export_parser_result.iterate_beautiful_soup(
+                content, debug_flag)):
+
+            if not paragraph_item_list:
+                continue
+
+            # Processing each data item of the paragraph.
+
+            for item in paragraph_item_list:
+
+                variant_list = []
+
+                if isinstance(item, str):
+
+                    # Text part which is not a parsed token.
+
+                    item_str = item
+
+                else:
+
+                    # Parsed token.
+
+                    item_str = item[0]
+                    variant_list = item[1]
+
+                token_str = (
+                    re.sub(r'\s+', ' ', item_str))
+
+                # All whitespace is transformed to single spaces, is skipped if at the start of the sentence
+                # and are not treated as tokens.
+
+                if token_str == ' ':
+
+                    if not token_list:
+                        continue
+
+                    text_list.append(' ')
+                    text_length += 1
+
+                    continue
+
+                # Got outselves a proper token, checking spurious whitespace.
+
+                lead_ws, token_str, trail_ws = (
+                    re.match(r'^(\s*)(.*?)(\s*)$', token_str).groups())
+
+                punct_flag = (
+                    re.search(r'[^\w\s]', token_str) is not None)
+
+                sentence_end_flag = (
+                    re_sentence_end.match(token_str) is not None)
+
+                if not token_list:
+                    lead_ws = ''
+
+                if sentence_end_flag:
+                    trail_ws = ''
+
+                if lead_ws:
+
+                    text_list.append(' ')
+                    text_length += 1
+
+                # Processing the token.
+
+                token_dict = {'wf': token_str}
+
+                token_dict['wtype'] = (
+                    'punct' if punct_flag else 'word')
+
+                token_dict['off_start'] = text_length
+
+                text_list.append(token_str)
+                text_length += len(token_str)
+
+                token_dict['off_end'] = text_length
+
+                if variant_list:
+
+                    analyses_list = []
+
+                    for variant_dict in variant_list:
+
+                        if 'gr' in variant_dict:
+
+                            analysis_dict = variant_dict.copy()
+
+                            for tag in variant_dict['gr'].split(','):
+
+                                tag = (
+                                    tag.strip())
+
+                                tag_set.add(tag)
+
+                                category = (
+                                    tag_category_dict.get(tag, '__unknown__'))
+
+                                analysis_dict['gr.' + category] = tag
+
+                            del analysis_dict['gr']
+
+                        else:
+
+                            analysis_dict = variant_dict
+
+                        analyses_list.append(analysis_dict)
+
+                    token_dict['ana'] = analyses_list
+
+                if (token_list or not punct_flag) and not sentence_end_flag:
+
+                    token_dict['sentence_index'] = token_index
+                    token_index += 1
+
+                token_list.append(token_dict)
+
+                token_dict['next_word'] = len(token_list)
+
+                log.debug(
+                    '\ntoken_dict:\n' +
+                    pprint.pformat(
+                        token_dict, width = 192))
+
+                if trail_ws:
+
+                    text_list.append(' ')
+                    text_length += 1
+
+                # Checking if we finished another sentence.
+
+                if sentence_end_flag:
+
+                    for token_dict in token_list:
+
+                        if 'sentence_index' in token_dict:
+
+                            token_dict['sentence_index_neg'] = (
+                                token_index - token_dict['sentence_index'])
+
+                    sentence_dict = {
+                        'text': ''.join(text_list),
+                        'words': token_list,
+                        'lang': 0,
+                        'meta': {}}
+
+                    sentence_list.append(
+                        sentence_dict)
+
+                    text_list = []
+                    text_length = 0
+
+                    token_list = []
+                    token_index = 0
+
+                    log.debug(
+                        '\nsentence_dict:\n' +
+                        pprint.pformat(
+                            sentence_dict, width = 192))
+
+            # Checking if we have paragraph's last sentence.
+
+            if token_list:
+
+                for token_dict in token_list:
+
+                    if 'sentence_index' in token_dict:
+
+                        token_dict['sentence_index_neg'] = (
+                            token_index - token_dict['sentence_index'])
+
+                sentence_dict = {
+                    'text': ''.join(text_list),
+                    'words': token_list,
+                    'lang': 0,
+                    'meta': {}}
+
+                sentence_list.append(
+                    sentence_dict)
+
+                text_list = []
+                text_length = 0
+
+                token_list = []
+                token_index = 0
+
+                log.debug(
+                    '\nsentence_dict:\n' +
+                    pprint.pformat(
+                        sentence_dict, width = 192))
+
+        # Saving corpus data.
+
+        corpus_dict = {
+            'meta': {},
+            'sentences': sentence_list}
+
+        with gzip.open('corpus.json.gz', 'wt') as corpus_file:
+
+            json.dump(
+                corpus_dict,
+                corpus_file,
+                ensure_ascii = False,
+                indent = 2)
+
+        # Checking categories, saving category configuration.
+
+        extra_tag_set = (
+            tag_set - tag_category_dict.keys())
+
+        log.debug(
+            f'\nextra_tag_set:\n{extra_tag_set}')
+
+        corpus_tag_category_dict = {
+
+            tag: category
+            for tag, category in tag_category_dict.items()
+            if tag in tag_set}
+
+        for tag in extra_tag_set:
+
+            corpus_tag_category_dict[tag] = '__unknown__'
+
+        with open('categories.json', 'w') as categories_file:
+
+            json.dump(
+                dict(((language, corpus_tag_category_dict),)),
+                categories_file,
+                ensure_ascii = False,
+                indent = 2)
+
+    @staticmethod
+    def mutate(root, info, **args):
+
+        try:
+
+            client_id = info.context.get('client_id')
+            client = DBSession.query(Client).filter_by(id = client_id).first()
+
+            if not client or client.user_id != 1:
+
+                return (
+
+                    ResponseError(
+                        message = 'Not an administrator.'))
+
+            perspective_id = args['perspective_id']
+            debug_flag = args.get('debug_flag', False)
+
+            perspective = (
+                DBSession.query(dbPerspective).filter_by(
+                    client_id = perspective_id[0], object_id = perspective_id[1]).first())
+
+            if not perspective:
+
+                return (
+
+                    ResponseError(
+                        message = 'No perspective {}/{} in the system.'.format(*perspective_id)))
+
+            dictionary = perspective.parent
+
+            locale_id = info.context.get('locale_id') or 2
+
+            dictionary_name = dictionary.get_translation(locale_id)
+            perspective_name = perspective.get_translation(locale_id)
+
+            full_name = dictionary_name + ' \u203a ' + perspective_name
+
+            if dictionary.marked_for_deletion:
+
+                return (
+
+                    ResponseError(message =
+                        'Dictionary \'{}\' {}/{} of perspective \'{}\' {}/{} is deleted.'.format(
+                            dictionary_name,
+                            dictionary.client_id,
+                            dictionary.object_id,
+                            perspective_name,
+                            perspective.client_id,
+                            perspective.object_id)))
+
+            if perspective.marked_for_deletion:
+
+                return (
+
+                    ResponseError(message =
+                        'Perspective \'{}\' {}/{} is deleted.'.format(
+                            full_name,
+                            perspective.client_id,
+                            perspective.object_id)))
+
+            # Converting perspective's parser results into tsakorpus corpus format.
+            #
+            # Cf. create_valency_data.
+
+            entity_list = (
+
+                DBSession
+
+                    .query(
+                        dbEntity)
+
+                    .filter(
+                        dbLexicalEntry.parent_client_id == perspective_id[0],
+                        dbLexicalEntry.parent_object_id == perspective_id[1],
+                        dbLexicalEntry.marked_for_deletion == False,
+                        dbEntity.parent_client_id == dbLexicalEntry.client_id,
+                        dbEntity.parent_object_id == dbLexicalEntry.object_id,
+                        dbEntity.marked_for_deletion == False,
+                        dbPublishingEntity.client_id == dbEntity.client_id,
+                        dbPublishingEntity.object_id == dbEntity.object_id,
+                        dbPublishingEntity.published == True,
+                        dbPublishingEntity.accepted == True)
+
+                    .order_by(
+                        dbLexicalEntry.created_at,
+                        dbLexicalEntry.client_id,
+                        dbLexicalEntry.object_id,
+                        dbEntity.created_at,
+                        dbEntity.client_id,
+                        dbEntity.object_id)
+
+                    .all())
+
+            # Processing entities.
+
+            entry_dict = collections.defaultdict(dict)
+            entry_list = []
+
+            for entity in entity_list:
+
+                entry_id = (
+                    (entity.parent_client_id, entity.parent_object_id))
+
+                new_entry_flag = (
+                    entry_id not in entry_dict)
+
+                entry_info_dict = entry_dict[entry_id]
+
+                if new_entry_flag:
+
+                    entry_info_dict['parser_result_list'] = []
+                    entry_list.append(entry_info_dict)
+
+                if entity.field_id == (674, 5):
+
+                    entry_info_dict['comment'] = entity.content
+                    continue
+
+                elif not is_subject_for_parsing(entity.content):
+                    continue
+
+                parser_result_list = (
+
+                    DBSession
+
+                        .query(dbParserResult)
+
+                        .filter_by(
+                            entity_client_id = entity.client_id,
+                            entity_object_id = entity.object_id,
+                            marked_for_deletion = False)
+
+                        .order_by(
+                            dbParserResult.created_at,
+                            dbParserResult.client_id,
+                            dbParserResult.object_id)
+
+                        .all())
+
+                # Processing all parser results of this entity.
+
+                for parser_result in parser_result_list:
+
+                    Tsakorpus.process_parser_result(
+                        parser_result.content, debug_flag)
+
+                    raise NotImplementedError
+
+            raise NotImplementedError
+
+            # Processing EAF corpora.
+
+            raise NotImplementedError
+
+            return (
+
+                Tsakorpus(
+                    triumph = True))
+
+        except Exception as exception:
+
+            traceback_string = (
+
+                ''.join(
+                    traceback.format_exception(
+                        exception, exception, exception.__traceback__))[:-1])
+
+            log.warning('tsakorpus: exception')
+            log.warning(traceback_string)
+
+            transaction.abort()
+
+            return (
+
+                ResponseError(
+                    'Exception:\n' + traceback_string))
+
+
 class MyMutations(graphene.ObjectType):
     """
     Mutation classes.
@@ -17826,6 +18395,7 @@ class MyMutations(graphene.ObjectType):
     create_valency_data = CreateValencyData.Field()
     save_valency_data = SaveValencyData.Field()
     set_valency_annotation = SetValencyAnnotation.Field()
+    tsakorpus = Tsakorpus.Field()
 
 schema = graphene.Schema(query=Query, auto_camelcase=False, mutation=MyMutations)
 
