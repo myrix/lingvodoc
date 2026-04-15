@@ -1,0 +1,44 @@
+# Ory Keto configuration for Lingvodoc.
+#
+# This is the DEVELOPMENT configuration, tuned for the dev container.
+# Production deployments should override:
+#   - dsn: use the production Postgres DSN (TCP + TLS + proper credentials)
+#   - log.level: raise to `info` or `warn` for production
+#   - log.format: switch to `json` for structured logging in production
+#   - log.leak_sensitive_values: keep `false` — never enable in production
+# Everything else (ports, bind address, namespace path) is typically identical
+# between dev and prod.
+#
+# See plans/2026_04_14_keto_permissions/plan.md (Chunk 4) and
+# rationale.md for design reasoning.
+
+# Database connection. Unix socket to the shared Postgres server, trust auth
+# via pg_hba.conf (see .devcontainer/Dockerfile). Matches the dev pattern used
+# in lingvodoc/development.ini for the main app DB.
+dsn: postgres://postgres@/keto?host=/var/run/postgresql&sslmode=disable
+
+# Namespace schema location. Installed from lingvodoc/keto/namespaces.ts by
+# init-lingvodoc.sh at container start (and by the deployment script on hosts).
+namespaces:
+  location: file:///etc/keto/namespaces.ts
+
+# gRPC endpoints. Keto also serves REST on these ports (useful for ad-hoc
+# debugging via curl). Bound to localhost only — no external access by design.
+serve:
+  read:
+    host: 127.0.0.1
+    port: 4466
+  write:
+    host: 127.0.0.1
+    port: 4467
+
+# Log verbosity tuned for development. See header comment for production values.
+log:
+  level: debug
+  format: text
+  leak_sensitive_values: false
+
+# Tracing not configured. Add OTel config here if distributed tracing is
+# introduced later.
+tracing:
+  provider: ""
