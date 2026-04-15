@@ -924,6 +924,12 @@ def main(global_config, **settings):
         initialize_cache(cache_kwargs)
         settings['cache_kwargs'] = cache_kwargs
 
+    # Keto permission-service endpoints (optional — falls back to localhost
+    # defaults baked into lingvodoc.keto_client if the section is absent).
+    if parser.has_section('keto'):
+        from lingvodoc import keto_client
+        keto_client.configure(**dict(parser.items('keto')))
+
     # Getting SMTP account settings.
 
     if parser.has_section('smtp'):
