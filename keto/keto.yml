@@ -38,7 +38,7 @@ log:
   format: text
   leak_sensitive_values: false
 
-# Tracing not configured. Add OTel config here if distributed tracing is
-# introduced later.
-tracing:
-  provider: ""
+# Tracing intentionally not configured. Keto's tracing.provider must be one of
+# "jaeger", "otel", "zipkin" if present (empty string fails schema validation),
+# so we omit the block entirely. Add a real provider here if distributed
+# tracing is introduced later.
