@@ -67,6 +67,22 @@ WRITE_URL = "http://127.0.0.1:4467"
 # (specific-object, __all__). See plan.md Chunk 1.
 ALL = "__all__"
 
+
+def encode_object(subject_id) -> str:
+    """
+    Encode a lingvodoc subject_id into a Keto object string per plan.md Chunk 1.
+
+    - Tuple/list (client_id, object_id) → "<cid>_<oid>"  (most resources)
+    - int oid                          → "<oid>"          (organization)
+    - None                             → ALL              (wildcard sentinel)
+    """
+    if subject_id is None:
+        return ALL
+    if isinstance(subject_id, (list, tuple)):
+        cid, oid = subject_id[:2]
+        return f"{cid}_{oid}"
+    return str(subject_id)
+
 _lock = threading.Lock()
 _perm_api: PermissionApi | None = None
 _rel_api: RelationshipApi | None = None

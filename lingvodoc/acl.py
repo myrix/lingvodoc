@@ -400,9 +400,70 @@ def check_direct(client_id, request, action, subject, subject_id):
                 .scalar())
 
     # Ok, we have a subject we do not know how to process, so we terminate with error.
-    # 
+    #
     # In the normal course of operation we shouldn't ever be able to reach this code, but if we somehow do,
     # we at least should know that something is not right.
 
     raise NotImplementedError
+
+
+def check_keto(client_id, request, action, subject, subject_id):
+    """
+    Keto-backed equivalent of check_direct(). Same signature, same return type
+    so call sites can swap one-to-one (Chunk 10 cutover).
+
+    See plans/2026_04_14_keto_permissions/plan.md, Chunk 7, for the full design.
+    Three pre-checks (anonymous Published-view, approve_entities bypass,
+    deactivated-user deny) execute first. The main grant lookup uses Keto's
+    BatchCheck of (specific-object, __all__-wildcard) per Chunk 1.
+    """
+
+    from lingvodoc import keto_client
+
+    client_id = get_effective_client_id(client_id, request)
+
+    try:
+        user = Client.get_user_by_client_id(client_id)
+    except:
+        user = None
+
+    # Pre-check 1: anonymous user → only allowed for view/preview on
+    # Published / Limited-access perspectives.
+    if not client_id or not user:
+
+        if not isinstance(subject_id, (list, tuple)):
+            return False
+
+        subject_client_id, subject_object_id = subject_id[:2]
+
+        perspective = DBSession.query(DictionaryPerspective).filter_by(
+            client_id=subject_client_id, object_id=subject_object_id).first()
+
+        return (perspective and
+            (perspective.state == 'Published' or perspective.state == 'Limited access') and
+            (action == 'view' or action == 'preview'))
+
+    # Pre-check 2: approve_entities perspective-state bypass.
+    if subject == 'approve_entities' and isinstance(subject_id, (list, tuple)):
+        perspective = DictionaryPerspective.get(subject_id)
+        if (perspective and
+            (perspective.state == 'Published' or perspective.state == 'Limited access') and
+            (action == 'view' or action == 'preview')):
+            return True
+
+    # Pre-check 3: deactivated-user deny gate (any non-view action).
+    if not user.is_active and action != 'view':
+        return False
+
+    # Main check: BatchCheck of (specific-object, __all__) per Chunk 1.
+    # Note: no by-organization fallback — organization_to_group_association
+    # is empty in the source DB, so org-mediated grants don't exist in Keto
+    # either. If they're re-enabled in the future, namespaces.ts and this
+    # function both need updates (see plan.md Chunk 3 future-use comment).
+    specific_obj = keto_client.encode_object(subject_id)
+    entries = [
+        (subject, specific_obj,        action, user.id),
+        (subject, keto_client.ALL,     action, user.id),
+    ]
+    return any(keto_client.batch_check(entries))
 
