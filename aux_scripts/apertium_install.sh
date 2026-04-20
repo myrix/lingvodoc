@@ -32,7 +32,7 @@ fi;
 if ! command -v apertium >/dev/null 2>&1; then
     locale-gen en_US.UTF-8 && update-locale;
     curl -sS https://apertium.projectjj.com/apt/install-nightly.sh | bash;
-    apt install -y lttoolbox apertium-all-dev apertium-lex-tools apertium-separable hfst libhfst-dev cg3 cg3-dev autoconf libfoma0;
+    apt install -y lttoolbox apertium-all-dev apertium-lex-tools apertium-separable hfst libhfst-dev cg3 cg3-dev autoconf automake libtool libfoma0 zip;
 fi
 
 if [ $# -gt 1 ]; then
