@@ -1,5 +1,21 @@
 #!/bin/bash
 
+# Optional --prefix flag (before the positional install dir). Default
+# /usr/local matches the historical host behaviour (`make install` writes
+# into /usr/local/{bin,share,...}). Container installs pass e.g.
+# --prefix=$HOME/.local so per-parser driver stubs don't land in
+# /usr/local/bin — the backend reads parser data from the per-parser
+# source tree directly via `apertium -d <install_dir>/apertium-<lang>`,
+# so the install-prefix only affects those vestigial driver stubs.
+PREFIX=/usr/local
+while [[ "${1:-}" == --* ]]; do
+    case "$1" in
+        --prefix) PREFIX="$2"; shift 2 ;;
+        --prefix=*) PREFIX="${1#*=}"; shift ;;
+        *) echo "Unknown flag: $1"; exit 1 ;;
+    esac
+done
+
 if [ $# -eq 0 ]; then
     echo -e "Needs one parameter: the path to the directory where apertium packages should be installed ";
     exit 1;
@@ -58,7 +74,6 @@ for PARSER_NAME in "${PARSER_LIST[@]}"; do
     pushd $1/$PARSER_NAME && git pull && popd;
   fi;
 
-  pushd $1/$PARSER_NAME && ./autogen.sh && ./configure && make && make install && popd;
+  pushd $1/$PARSER_NAME && ./autogen.sh && ./configure --prefix="$PREFIX" && make && make install && popd;
 
 done;
-
