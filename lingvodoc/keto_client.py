@@ -53,7 +53,6 @@ from ory_keto_client.models import (
     BatchCheckPermissionBody,
     Relationship,
     RelationshipPatch,
-    RelationQuery,
 )
 
 # Defaults used if configure() is never called (unit tests, ad-hoc scripts,
@@ -85,7 +84,8 @@ def encode_object(subject_id) -> str:
 
 _lock = threading.Lock()
 _perm_api: PermissionApi | None = None
-_rel_api: RelationshipApi | None = None
+_rel_api: RelationshipApi | None = None        # write port — for inserts / deletes
+_rel_api_read: RelationshipApi | None = None   # read port — for GET-style queries
 
 
 def configure(read_url: str | None = None, write_url: str | None = None) -> None:
@@ -107,7 +107,7 @@ def configure(read_url: str | None = None, write_url: str | None = None) -> None
 def _init() -> None:
     # Lazy init keeps this fork-safe (gunicorn-style preload forks share
     # no live HTTP state) and import-cheap.
-    global _perm_api, _rel_api
+    global _perm_api, _rel_api, _rel_api_read
     if _perm_api is not None:
         return
     with _lock:
@@ -121,6 +121,11 @@ def _init() -> None:
         )
         _perm_api = PermissionApi(read_client)
         _rel_api = RelationshipApi(write_client)
+        # Keto's RelationshipApi has both GET (read) and PATCH/DELETE (write)
+        # methods, served from different ports. Use the read-port instance
+        # for `get_relationships` / list-style calls; the write-port one
+        # only has the PATCH endpoint.
+        _rel_api_read = RelationshipApi(read_client)
 
 
 def check(namespace: str, obj: str, relation: str, user_id: int) -> bool:
@@ -146,7 +151,7 @@ def batch_check(entries: Sequence[tuple[str, str, str, int]]) -> list[bool]:
     """
     _init()
     body = BatchCheckPermissionBody(tuples=[
-        RelationQuery(
+        Relationship(
             namespace=ns,
             object=str(o),
             relation=r,
@@ -191,3 +196,10 @@ def delete_tuple(namespace: str, obj: str, relation: str, user_id: int) -> None:
             ),
         ),
     ])
+
+
+def delete_tuples_by_namespace(namespace: str) -> None:
+    """Delete ALL relation tuples in a namespace. Used by migrate_to_keto.py
+    --reset to wipe target namespaces before re-population. Destructive."""
+    _init()
+    _rel_api.delete_relationships(namespace=namespace)
