@@ -66,6 +66,15 @@ PARSER_LIST=( \
 
 fi;
 
+# pkg-config's default search path is /usr/local/share/pkgconfig + /usr/share/
+# pkgconfig. Host installs (default PREFIX=/usr/local) land .pc files in the
+# default path, so bilingual parsers find their monolingual deps naturally.
+# Non-default prefixes (container: $HOME/.local) land .pc files in
+# $PREFIX/share/pkgconfig/ — not on the default search path. Prepend $PREFIX's
+# pkgconfig dirs so bilingual parsers (apertium-kaz-rus etc.) can locate their
+# monolingual deps (apertium-kaz, apertium-rus) during ./configure.
+export PKG_CONFIG_PATH="$PREFIX/share/pkgconfig:$PREFIX/lib/pkgconfig:${PKG_CONFIG_PATH:-}"
+
 for PARSER_NAME in "${PARSER_LIST[@]}"; do
 
   if grep -q '_' <<< "$PARSER_NAME"; then
