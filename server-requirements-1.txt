@@ -78,7 +78,7 @@ pyramid-mailer==0.15.1
 pyramid-mako==1.0.2
 pyramid-tm==1.0.1
 PyRTF3==0.47.5
-python-dateutil==2.8.1
+python-dateutil>=2.8.2,<3  # ory-keto-client (Chunk 5) requires >=2.8.2
 python-docx==0.8.11 #0.8.10
 python-editor==1.0.3
 pytz==2020.1
