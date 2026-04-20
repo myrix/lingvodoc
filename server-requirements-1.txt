@@ -1,3 +1,6 @@
+# Keep entries below alphabetically sorted (case-insensitive). VCS-installed
+# git+ entries at the top are exempt — pip resolves them by import name and
+# they tend to be few.
 git+https://github.com/myrix/poio-api.git
 git+https://github.com/vmonakhov/pympi.git
 alabaster==0.7.12
@@ -52,8 +55,8 @@ nltk==3.5
 numpy==1.23.5
 odfpy==1.4.0
 openpyxl==2.6.4
-ory-keto-client>=25.4.0,<26
 optree==0.16.0
+ory-keto-client>=25.4.0,<26
 packaging==20.3
 pandas==1.4.3
 passlib==1.6.5
