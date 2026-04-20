@@ -12,6 +12,7 @@ import os
 import os.path
 import re
 import subprocess
+import sys
 
 # Library imports.
 
@@ -221,11 +222,15 @@ def get_uniparser_version():
 
     try:
 
+        # Use this Python's pip rather than bare `pip3` from PATH — `pip3`
+        # otherwise resolves to system pip, which can't see venv-installed
+        # packages and prints a noisy "Package(s) not found" warning.
         result = (
 
             subprocess.check_output([
-                'pip3',
-                'show', 
+                sys.executable,
+                '-m', 'pip',
+                'show',
                 'uniparser-erzya',
                 'uniparser-komi-zyrian',
                 'uniparser-meadow-mari',
