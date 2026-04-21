@@ -340,7 +340,8 @@ import lingvodoc.utils as utils
 from lingvodoc.utils import (
     plain_text_converter,
     render_statement,
-    starling_converter)
+    starling_converter,
+    values_to_value_cte)
 
 from lingvodoc.utils.creation import (
     create_entity,
@@ -8596,40 +8597,41 @@ class Tsakorpus(graphene.Mutation):
 
                 .cte())
 
-        entity_with_deleted = (
-            DBSession
-                .query(
-                    entity_cte.c.client_id,
-                    entity_cte.c.object_id)
-                .all())
-
         parser_result_updated_latest = 0.0
 
-        # Find latest updating timestamp within all the attached (even deleted) parserresults
-        for client_id, object_id in entity_with_deleted:
+        # Find latest updating timestamp within all the attached (even
+        # deleted) parserresults for any entity of this perspective.
+        # Previously a Python loop over entities × 21-method IN() per
+        # iteration — N+1 that locked up a waitress thread for tens of
+        # seconds on large perspectives and made login POSTs queue past
+        # the test-side 15s waitForXpath (plans/2026_04_21_test_stability/).
+        # Now one aggregate: joins parserresult × parser × entity_cte via
+        # the equalities, filters parser.method through a values CTE for
+        # the method list, returns MAX(updated_at) or NULL.
+        method_cte = (
+            values_to_value_cte(
+                Tsakorpus.parser_language_dict.keys(),
+                sqlalchemy.types.UnicodeText,
+                name = 'tsakorpus_parser_methods'))
 
-            parser_result_updated_last = (
+        parser_result_updated_last = (
 
-                DBSession
+            DBSession
 
-                    .query(
-                        dbParserResult.updated_at)
+                .query(
+                    func.max(dbParserResult.updated_at))
 
-                    .filter(
-                        dbParserResult.entity_client_id == client_id,
-                        dbParserResult.entity_object_id == object_id,
-                        dbParser.client_id == dbParserResult.parser_client_id,
-                        dbParser.object_id == dbParserResult.parser_object_id,
-                        dbParser.method.in_(
-                            Tsakorpus.parser_language_dict.keys()))
+                .filter(
+                    dbParserResult.entity_client_id == entity_cte.c.client_id,
+                    dbParserResult.entity_object_id == entity_cte.c.object_id,
+                    dbParser.client_id == dbParserResult.parser_client_id,
+                    dbParser.object_id == dbParserResult.parser_object_id,
+                    dbParser.method == method_cte.c.value)
 
-                    .order_by(
-                        dbParserResult.updated_at.desc())
+                .scalar())
 
-                    .first())
-
-            if parser_result_updated_last:
-                parser_result_updated_latest = max(parser_result_updated_latest, parser_result_updated_last[0])
+        if parser_result_updated_last:
+            parser_result_updated_latest = parser_result_updated_last
 
         if (not force and
                 type(parser_result_updated_latest) == type(corpus_uploaded_at) and
@@ -8687,6 +8689,9 @@ class Tsakorpus(graphene.Mutation):
             elif not is_subject_for_parsing(entity.content):
                 continue
 
+            # method_cte reused from the updated_at check above; same
+            # Tsakorpus.parser_language_dict.keys() list, so a single
+            # values CTE services both filters.
             parser_result_list = (
 
                 DBSession
@@ -8701,8 +8706,7 @@ class Tsakorpus(graphene.Mutation):
                         dbParserResult.marked_for_deletion == False,
                         dbParser.client_id == dbParserResult.parser_client_id,
                         dbParser.object_id == dbParserResult.parser_object_id,
-                        dbParser.method.in_(
-                            Tsakorpus.parser_language_dict.keys()))
+                        dbParser.method == method_cte.c.value)
 
                     .order_by(
                         dbParserResult.created_at,

@@ -230,6 +230,37 @@ def ids_to_id_cte_query(ids):
     return DBSession.query(ids_to_id_cte(ids))
 
 
+def values_to_value_query(values_list, value_type):
+    """
+    Single-column analogue of ids_to_id_query(): wraps a list of literal
+    values in a VALUES clause for efficient membership joins when the
+    literal collection is more than ~16 items (where raw .in_() starts
+    to degrade). Caller passes scalars; internally wrapped as 1-tuples.
+    The column is always named 'value' (access via .c.value on the CTE).
+    """
+
+    # Note: the custom VALUES compiler in this file treats element.list
+    # entries as SCALARS in the single-column branch (unlike the multi-
+    # column branch which expects tuples). Pass scalars accordingly.
+    value_values = (
+        values(
+            [column('value', value_type)],
+            list(values_list),
+            'values'))
+
+    return (
+        DBSession.query(
+            value_values.c.value))
+
+def values_to_value_cte(values_list, value_type, **kwargs):
+
+    return values_to_value_query(values_list, value_type).cte(**kwargs)
+
+def values_to_value_cte_query(values_list, value_type):
+
+    return DBSession.query(values_to_value_cte(values_list, value_type))
+
+
 def render_statement(statement):
     """
     Renders SQLAlchemy query as a string with any parameters substituted, including proper handling of any JSONB
