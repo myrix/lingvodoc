@@ -59,6 +59,7 @@ import base64
 import os
 from lingvodoc.models import categories
 from lingvodoc.utils.creation import add_user_to_group
+from lingvodoc.permissions import grant_user_permissions_bulk
 import datetime
 import requests
 from sqlalchemy.dialects.postgresql import insert
@@ -271,10 +272,17 @@ def basic_sync(request):
     #     request.response.status = HTTPNotFound.code
     #     return {'error': str("Try to login again")}
 
-    for entry in server['user_to_group_association']:
-        if not DBSession.query(user_to_group_association).filter_by(user_id=entry[0], group_id=entry[1]).first():
-            insertion = user_to_group_association.insert().values(user_id=entry[0], group_id=entry[1])
-            DBSession.execute(insertion)
+    # Filter to non-existent pairs, then bulk-insert via Chunk 8 helper.
+    # Preserves dedup semantics (skip already-present rows) while consolidating
+    # the raw-SQL insert into permissions.grant_user_permissions_bulk, which
+    # Chunk 9 will extend with Keto write-through.
+    new_pairs = [
+        entry for entry in server['user_to_group_association']
+        if not DBSession.query(user_to_group_association)
+            .filter_by(user_id=entry[0], group_id=entry[1]).first()
+    ]
+    if new_pairs:
+        grant_user_permissions_bulk(new_pairs)
 
     existing = [row2dict(entry) for entry in
                 DBSession.query(ObjectTOC).filter(ObjectTOC.table_name.in_(['language',
