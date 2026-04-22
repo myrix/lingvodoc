@@ -47,6 +47,8 @@ from sqlalchemy import (
 )
 
 from lingvodoc.cache.caching import CACHE
+from lingvodoc.utils.creation import add_user_to_group
+from lingvodoc.permissions import add_user_to_organization
 
 class Subject(graphene.ObjectType):
     """
@@ -177,8 +179,8 @@ class AcceptUserRequest(graphene.Mutation):
                     if grant.additional_metadata is not None and grant.additional_metadata.get('roles'):
                         for role in grant.additional_metadata['roles']:
                             group = DBSession.query(dbGroup).filter_by(id=role).one()
-                            if user not in group.users:
-                                group.users.append(user)
+                            # add_user_to_group idempotent; guard dropped.
+                            add_user_to_group(user, group)
 
                 elif userrequest.type == 'add_dict_to_grant':
                     grant = DBSession.query(dbGrant).filter_by(id=userrequest.subject['grant_id']).first()
@@ -244,8 +246,9 @@ class AcceptUserRequest(graphene.Mutation):
                             grant.additional_metadata['roles'].append(group.id)
 
                         for admin in grant_admins:
-                            if group not in admin.groups:
-                                admin.groups.append(group)
+                            # admin.groups.append(group) = Group.users.append(admin) via backref.
+                            # add_user_to_group idempotent; guard dropped.
+                            add_user_to_group(admin, group)
 
                     flag_modified(grant, 'additional_metadata')
 
@@ -255,9 +258,7 @@ class AcceptUserRequest(graphene.Mutation):
                     user_id = userrequest.subject['user_id']
                     organization = DBSession.query(dbOrganization).filter_by(id=org_id).first()
                     user = DBSession.query(dbUser).filter_by(id=user_id).first()
-                    if user not in organization.users:
-                        if not user in organization.users:
-                            organization.users.append(user)
+                    add_user_to_organization(user, organization)
 
                 elif userrequest.type == 'administrate_org':
                     org_id = userrequest.subject['org_id']

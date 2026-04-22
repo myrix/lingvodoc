@@ -75,7 +75,7 @@ from sqlalchemy.orm.attributes import flag_modified
 
 from lingvodoc.schema.query import schema, Context
 
-from lingvodoc.utils.creation import translationgist_contents
+from lingvodoc.utils.creation import add_user_to_group, translationgist_contents
 from lingvodoc.utils.proxy import ProxyPass
 from lingvodoc.utils.verification import check_client_id
 
@@ -1024,8 +1024,8 @@ def create_group(request):
             DBSession.add(group)
             for user_id in req['users']:
                 curr_user = DBSession.query(User).filter_by(id=user_id).first()
-                if curr_user not in group.users:
-                    group.users.append(curr_user)
+                # add_user_to_group idempotent; guard dropped.
+                add_user_to_group(curr_user, group)
 
         return {}
     except KeyError as e:

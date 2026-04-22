@@ -64,6 +64,7 @@ from sqlalchemy.exc import IntegrityError
 import datetime
 import json
 from lingvodoc.utils.creation import add_user_to_group
+from lingvodoc.permissions import revoke_user_permission
 from lingvodoc.views.v2.utils import unimplemented
 from lingvodoc.views.v2.delete import real_delete_dictionary
 from pdb import set_trace
@@ -893,8 +894,8 @@ def edit_dictionary_roles(request):  # tested & in docs
                         for userid in users:
                             user = DBSession.query(User).filter_by(id=userid).first()
                             if user:
-                                if user not in group.users:
-                                    group.users.append(user)
+                                # add_user_to_group idempotent; guard dropped.
+                                add_user_to_group(user, group)
                     else:
                         if roles_users[role_name]:
                             request.response.status = HTTPForbidden.code
@@ -1004,8 +1005,10 @@ def delete_dictionary_roles(request):  # & in docs
                                 if user.id == userlogged.id:
                                     request.response.status = HTTPForbidden.code
                                     return {'error': str("Cannot delete roles from self")}
-                                if user in group.users:
-                                    group.users.remove(user)
+                                # revoke_user_permission idempotent; guard dropped.
+                                revoke_user_permission(
+                                    user, group.parent,
+                                    subject_id=(group.subject_client_id, group.subject_object_id))
                     else:
                         if roles_users[role_name]:
                             request.response.status = HTTPForbidden.code
