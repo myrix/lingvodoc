@@ -467,3 +467,47 @@ def check_keto(client_id, request, action, subject, subject_id):
     ]
     return any(keto_client.batch_check(entries))
 
+
+
+# ---------------------------------------------------------------------
+# Shadow-mode wrapper (Keto migration plan Chunk 11)
+# ---------------------------------------------------------------------
+
+
+def check_shadow(client_id, request, action, subject, subject_id):
+    """Run check_direct() and check_keto() in parallel; log mismatches.
+
+    Returns check_direct()'s answer (production answer is unchanged
+    during the shadow window). Used during Chunk 11's shadow window
+    between Chunk 9 (Keto write-through live) and Chunk 10 (cutover
+    flips reads to Keto).
+
+    Activated by ini setting `[keto] shadow_mode = true|false`. The 3
+    check_direct() call sites switch to check_shadow() during the
+    shadow window, then to check_keto() at Chunk 10 cutover. The
+    wrapper itself stays in the codebase as a debugging tool.
+
+    See plan.md Chunk 11 for full design.
+    """
+    direct_answer = check_direct(client_id, request, action, subject, subject_id)
+
+    try:
+        keto_answer = check_keto(client_id, request, action, subject, subject_id)
+    except Exception as exc:
+        log.warning(
+            "[keto-shadow] check_keto raised %s: client_id=%s action=%s subject=%s "
+            "subject_id=%r — using check_direct answer (%r)",
+            type(exc).__name__, client_id, action, subject, subject_id, direct_answer)
+        return direct_answer
+
+    if direct_answer != keto_answer:
+        try:
+            user_id = Client.get_user_by_client_id(client_id).id if client_id else None
+        except Exception:
+            user_id = None
+        log.warning(
+            "[keto-shadow] mismatch: subject=%s action=%s subject_id=%r "
+            "user_id=%s direct=%s keto=%s",
+            subject, action, subject_id, user_id, direct_answer, keto_answer)
+
+    return direct_answer
