@@ -706,10 +706,19 @@ class Dictionary(LingvodocObjectType):  # tested
                             accepted_query.cte()))))
 
         perspectives = list()
+        db_perspectives = list()
         for persp in child_persps_query.all():
             persp_object = self.persp_class(id=[persp.client_id, persp.object_id])
             persp_object.dbObject = persp
             perspectives.append(persp_object)
+            db_perspectives.append(persp)
+
+        # AST-gated language-ancestor preload — see plans/2026_04_21_test_stability/
+        # Chunk 6 + scope-override note in rationale.md.
+        from .gql_language import preload_language_ancestors_for_perspectives
+        preload_language_ancestors_for_perspectives(
+            info, db_perspectives)
+
         return perspectives
 
     @fetch_object(ACLSubject='dictionary_role', ACLKey='id')

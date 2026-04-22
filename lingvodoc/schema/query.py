@@ -234,6 +234,8 @@ from lingvodoc.schema.gql_language import (
     language_resolver_args,
     LanguageTree,
     MoveLanguage,
+    preload_language_ancestors_for_dictionaries,
+    preload_language_ancestors_for_perspectives,
     UpdateLanguage,
     UpdateLanguageAtom)
 
@@ -2271,6 +2273,7 @@ class Query(graphene.ObjectType):
             dbdicts = dbdicts.order_by(dbDictionary.created_at.desc())
 
         dictionaries_list = list()
+        db_dictionaries = list()
         for dbdict in dbdicts:
 
             # If we have additional column for ordering, we get the first one
@@ -2280,6 +2283,15 @@ class Query(graphene.ObjectType):
             gql_dict = Dictionary(id=[dbdict.client_id, dbdict.object_id])
             gql_dict.dbObject = dbdict
             dictionaries_list.append(gql_dict)
+            db_dictionaries.append(dbdict)
+
+        # AST-gated: only pays the recursive-CTE cost when the query
+        # actually asks for `dictionaries { tree }`. Addresses the
+        # second N+1 cascade-class bug surfaced in
+        # plans/2026_04_21_test_stability/ Chunk 6.
+        preload_language_ancestors_for_dictionaries(
+            info, db_dictionaries)
+
         return dictionaries_list
 
     def resolve_dictionary(self, info, id):
@@ -2472,12 +2484,20 @@ class Query(graphene.ObjectType):
             render_statement(perspective_query.statement))
 
         perspectives_list = []
+        db_perspectives = []
 
         for db_persp in perspective_query.all():
 
             gql_persp = Perspective(id=[db_persp.client_id, db_persp.object_id])
             gql_persp.dbObject = db_persp
             perspectives_list.append(gql_persp)
+            db_perspectives.append(db_persp)
+
+        # AST-gated language-ancestor preload — Perspective.resolve_tree
+        # delegates to Dictionary.resolve_tree which walks language chain.
+        # plans/2026_04_21_test_stability/ Chunk 6.
+        preload_language_ancestors_for_perspectives(
+            info, db_perspectives)
 
         return perspectives_list
 

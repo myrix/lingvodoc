@@ -69,6 +69,7 @@ from lingvodoc.schema.gql_holders import (
 from lingvodoc.schema.gql_translationgist import TranslationGistInterface
 
 from lingvodoc.utils import (
+    ids_to_id_cte_query,
     ids_to_id_query,
     render_statement,
     statistics)
@@ -87,6 +88,163 @@ from lingvodoc.utils.search import (
 
 # Setting up logging.
 log = logging.getLogger(__name__)
+
+
+def _ast_requests_tree_for_field(info, field_name):
+    """
+    Returns True if the GraphQL query's `<field_name>` selection set
+    includes a `tree` subfield. Used by the preload helpers below to
+    skip work when tree isn't requested.
+    """
+    for field in info.field_asts:
+        if field.name.value != field_name:
+            continue
+        selection_set = getattr(field, 'selection_set', None)
+        if selection_set is None:
+            continue
+        for sub in selection_set.selections:
+            sub_name = getattr(sub, 'name', None)
+            if sub_name is not None and sub_name.value == 'tree':
+                return True
+    return False
+
+
+def _preload_language_ancestors_core(parent_lang_ids):
+    """
+    Core preload: given a set of (client_id, object_id) pairs identifying
+    Language nodes, fetch ALL their ancestors via one recursive CTE, then
+    load them as dbLanguage instances in one ORM query so they land in
+    the main SQLAlchemy identity map. Subsequent .parent walks become
+    cache hits, zero additional SQL.
+
+    Two-step (CTE for ids, then ORM query for hydration) rather than a
+    single `aliased(cte).all()` because aliased() returns instances under
+    a private identity scope that the main identity map's relationship
+    lazy-loads do NOT consult — so a single-step approach would still
+    issue per-ancestor SELECTs on .parent access. Splitting guarantees
+    predictable identity-map population.
+
+    Uses ids_to_id_cte_query for the seed IN — same >16-threshold
+    consistency established at Chunk 5 (parserresult fix).
+    """
+    if not parent_lang_ids:
+        return
+
+    seed_id_list = list(parent_lang_ids)
+    seed_filter = (
+        tuple_(dbLanguage.client_id, dbLanguage.object_id)
+            .in_(ids_to_id_cte_query(seed_id_list)))
+
+    # Recursive CTE collecting ALL ancestor (client_id, object_id) pairs.
+    base_cte = (
+        DBSession
+            .query(
+                dbLanguage.client_id.label('client_id'),
+                dbLanguage.object_id.label('object_id'),
+                dbLanguage.parent_client_id.label('parent_client_id'),
+                dbLanguage.parent_object_id.label('parent_object_id'))
+            .filter(seed_filter)
+            .cte(recursive = True))
+
+    base_cte = base_cte.union(
+        DBSession
+            .query(
+                dbLanguage.client_id,
+                dbLanguage.object_id,
+                dbLanguage.parent_client_id,
+                dbLanguage.parent_object_id)
+            .filter(
+                dbLanguage.client_id == base_cte.c.parent_client_id,
+                dbLanguage.object_id == base_cte.c.parent_object_id))
+
+    ancestor_id_pairs = [
+        (r.client_id, r.object_id)
+        for r in DBSession.query(
+            base_cte.c.client_id, base_cte.c.object_id).all()]
+
+    log.debug(
+        f"preload: collected {len(ancestor_id_pairs)} ancestor language id pairs")
+
+    if ancestor_id_pairs:
+        loaded = (
+            DBSession.query(dbLanguage).filter(
+                tuple_(dbLanguage.client_id, dbLanguage.object_id)
+                    .in_(ids_to_id_cte_query(ancestor_id_pairs))).all())
+        log.debug(
+            f"preload: hydrated {len(loaded)} Language instances into identity map")
+
+
+def preload_language_ancestors_for_dictionaries(
+        info, dbdicts, dictionaries_field_name = 'dictionaries'):
+    """
+    When a GraphQL query asks for `dictionaries { tree { ... } }`, each
+    returned Dictionary's `resolve_tree` walks up its language chain via
+    `iteritem.parent` — SQLAlchemy lazy-loads, one SELECT per ancestor
+    per language. For M dictionaries × N average tree depth on a cold
+    identity-map cache, this becomes M×N single-row lookups.
+
+    This helper preloads all language ancestors via _preload_language_-
+    ancestors_core, gated by GraphQL AST inspection: does nothing
+    unless the `dictionaries` field's selection set includes a `tree`
+    subfield.
+
+    Context: plans/2026_04_21_test_stability/ Chunk 6. Second of two
+    cascade-class N+1 bugs surfaced by the stability investigation;
+    observed ~3945 SELECT language queries in a 4-5s burst before the
+    fix.
+    """
+    if not _ast_requests_tree_for_field(info, dictionaries_field_name):
+        return
+    parent_lang_ids = {
+        (d.parent_client_id, d.parent_object_id)
+        for d in dbdicts
+        if d.parent_client_id is not None}
+    _preload_language_ancestors_core(parent_lang_ids)
+
+
+def preload_language_ancestors_for_perspectives(
+        info, dbperspectives, perspectives_field_name = 'perspectives'):
+    """
+    Sibling of preload_language_ancestors_for_dictionaries() for
+    perspective lists. DictionaryPerspective.resolve_tree() at
+    gql_dictionaryperspective.py:1040 delegates to Dictionary.resolve_-
+    tree, which delegates to Language.resolve_tree — the same N+1 chain.
+
+    Two preloads needed when `perspectives { tree }` is requested:
+      1. Parent Dictionaries of the perspectives (Perspective.parent
+         lazy-load otherwise — one extra query per perspective).
+      2. Language ancestors of those dictionaries' parent Languages
+         (same as the dictionaries case).
+
+    Two extra ORM queries fixed (one for Dictionaries, plus what
+    _preload_language_ancestors_core does — recursive CTE + IN-load).
+
+    AST-gated on `<perspectives_field_name> { tree }`. Skipped when
+    tree isn't requested. Per-rationale-md scope override 2026-04-22
+    explicitly extended Chunk 6 to cover this path because perspective
+    tree IS the same fix mechanism delegated up one resolver layer.
+    """
+    if not _ast_requests_tree_for_field(info, perspectives_field_name):
+        return
+
+    parent_dict_ids = {
+        (p.parent_client_id, p.parent_object_id)
+        for p in dbperspectives
+        if p.parent_client_id is not None}
+    if not parent_dict_ids:
+        return
+
+    parent_dicts = (
+        DBSession.query(dbDictionary).filter(
+            tuple_(dbDictionary.client_id, dbDictionary.object_id)
+                .in_(ids_to_id_cte_query(list(parent_dict_ids)))).all())
+
+    parent_lang_ids = {
+        (d.parent_client_id, d.parent_object_id)
+        for d in parent_dicts
+        if d.parent_client_id is not None}
+
+    _preload_language_ancestors_core(parent_lang_ids)
 
 
 class Language(LingvodocObjectType):
@@ -264,6 +422,7 @@ class Language(LingvodocObjectType):
         # Returning found dictionaries.
 
         result = list()
+        db_dictionaries = list()
 
         for dictionary in dictionary_query:
 
@@ -272,6 +431,12 @@ class Language(LingvodocObjectType):
 
             gql_dictionary.dbObject = dictionary
             result.append(gql_dictionary)
+            db_dictionaries.append(dictionary)
+
+        # AST-gated: only pays the recursive-CTE cost when the query
+        # actually asks for `dictionaries { tree }`.
+        preload_language_ancestors_for_dictionaries(
+            info, db_dictionaries)
 
         return result
 
