@@ -53,6 +53,7 @@ import json
 from sqlalchemy.orm.exc import NoResultFound
 from lingvodoc.views.v2.utils import json_request_errors, translation_atom_decorator
 from lingvodoc.utils.creation import add_user_to_group
+from lingvodoc.permissions import add_user_to_organization
 from lingvodoc.utils.verification import check_client_id
 from lingvodoc.views.v2.delete import real_delete_translation_gist
 
@@ -149,8 +150,8 @@ def accept_userrequest(request):
                 if grant.additional_metadata is not None and grant.additional_metadata.get('roles'):
                     for role in grant.additional_metadata['roles']:
                         group = DBSession.query(Group).filter_by(id=role).one()
-                        if user not in group.users:
-                            group.users.append(user)
+                        # add_user_to_group idempotent; guard dropped.
+                        add_user_to_group(user, group)
             elif userrequest.type == 'add_dict_to_grant':
                 grant = DBSession.query(Grant).filter_by(id=userrequest.subject['grant_id']).first()
                 if grant.additional_metadata is None:
@@ -223,14 +224,14 @@ def accept_userrequest(request):
                     for group in perm_groups:
                         if group.id not in grant.additional_metadata['roles']:
                             grant.additional_metadata['roles'].append(group.id)
-                        if group not in admin.groups:
-                            admin.groups.append(group)
+                        # admin.groups.append(group) is Group.users.append(admin) via backref.
+                        # add_user_to_group idempotent; guard dropped.
+                        add_user_to_group(admin, group)
                     perm_groups = DBSession.query(Group).filter(tuple_(Group.subject_client_id, Group.subject_object_id).in_(persp_ids)).all()
                     for group in perm_groups:
                         if group.id not in grant.additional_metadata['roles']:
                             grant.additional_metadata['roles'].append(group.id)
-                        if group not in admin.groups:
-                            admin.groups.append(group)
+                        add_user_to_group(admin, group)
                 flag_modified(grant, 'additional_metadata')
                     # state_group.users.append(admin) # or only for some permissions?
                     # for group in approve_groups:
@@ -242,9 +243,7 @@ def accept_userrequest(request):
                 user_id = userrequest.subject['user_id']
                 organization = DBSession.query(Organization).filter_by(id=org_id).first()
                 user = DBSession.query(User).filter_by(id=user_id).first()
-                if user not in organization.users:
-                    if not user in organization.users:
-                        organization.users.append(user)
+                add_user_to_organization(user, organization)
             elif userrequest.type == 'administrate_org':
                 org_id = userrequest.subject['org_id']
                 user_id = userrequest.subject['user_id']
@@ -409,14 +408,12 @@ def add_dictionary_to_grant_admin(request):
                     for group in perm_groups:
                         if group.id not in grant.additional_metadata['roles']:
                             grant.additional_metadata['roles'].append(group.id)
-                        if group not in admin.groups:
-                            admin.groups.append(group)
+                        add_user_to_group(admin, group)
                     perm_groups = DBSession.query(Group).filter(tuple_(Group.subject_client_id, Group.subject_object_id).in_(persp_ids)).all()
                     for group in perm_groups:
                         if group.id not in grant.additional_metadata['roles']:
                             grant.additional_metadata['roles'].append(group.id)
-                        if group not in admin.groups:
-                            admin.groups.append(group)
+                        add_user_to_group(admin, group)
                 flag_modified(grant, 'additional_metadata')
         request.response.status = HTTPOk.code
         return {}
