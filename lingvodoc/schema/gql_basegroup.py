@@ -16,7 +16,7 @@ from lingvodoc.schema.gql_holders import (
 )
 
 from lingvodoc.schema.gql_user import User
-from lingvodoc.utils.creation import add_user_to_group
+from lingvodoc.permissions import grant_user_permission
 
 
 class BaseGroup(LingvodocObjectType):  # tested
@@ -117,16 +117,22 @@ class AddUserToBasegroup(graphene.Mutation):
         if req_user.id != 1:
             raise ResponseError(message="Permission Denied")
 
-        db_user = DBSession.query(dbUser).filter(dbUser.id==user_id).first()
+        db_user = DBSession.query(dbUser).filter(dbUser.id == user_id).first()
         db_basegroup = DBSession.query(dbBaseGroup).filter(dbBaseGroup.name == basegroup_name).first()
         if not db_basegroup:
             raise ResponseError(message="Basegroup with such name doesn`t exists")
 
-        db_group = DBSession.query(dbGroup).filter_by(base_group_id=db_basegroup.id).first()
-        if not db_group:
-            db_group = dbGroup(parent=db_basegroup)
-            DBSession.add(db_group)
-        add_user_to_group(db_user, db_group)
+        # Chunk 8 thin-wrapper refactor: grant the wildcard group
+        # (subject_override=True) for this basegroup. Previous body created/
+        # found a Group with only `base_group_id` set (no subject_client/object
+        # or override) — effectively broken data that matched the first-any-group
+        # for the basegroup. New body uses grant_user_permission with
+        # subject_override=True, matching the documented intent of
+        # "AddUserToBasegroup = grant the admin-wildcard for this basegroup"
+        # per plan.md Chunk 8. Confidence B: semantic likely differed from
+        # legacy (since legacy found whatever Group first-matched regardless
+        # of subject shape), but new behavior matches the design intent.
+        grant_user_permission(db_user, db_basegroup, subject_override=True)
 
         gql_basegroup = BaseGroup()
         gql_basegroup.dbObject = db_basegroup
