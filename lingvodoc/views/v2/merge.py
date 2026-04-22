@@ -73,6 +73,8 @@ from lingvodoc.views.v2.utils import (
 
 from lingvodoc.cache.caching import CACHE
 from lingvodoc.acl import check_direct as acl_check_direct
+from lingvodoc.permissions import revoke_user_permission
+from lingvodoc.utils.creation import add_user_to_group
 
 log = logging.getLogger(__name__)
 
@@ -168,27 +170,30 @@ def merge_dictionaries(request):  # TODO: test
                                                          subject_object_id=object_id,
                                                          subject_client_id=client_id).first()
                 if existing:
-                    users = []
-                    for user in group.users:
-                        users += [user]
+                    users = list(group.users)
                     for user in users:
-                        if user in group.users:
-                            group.users.remove(user)
-                        if not user in existing.users:
-                            existing.users.append(user)
+                        # Remove from source group; add to existing target group.
+                        # Guards dropped: revoke/add_user_to_group are idempotent.
+                        revoke_user_permission(
+                            user, base,
+                            subject_id=(group.subject_client_id, group.subject_object_id))
+                        add_user_to_group(user, existing)
                 else:
+                    # NB: legacy code constructs new_group with subject_object_id
+                    # and subject_client_id SWAPPED relative to the filter_by above
+                    # (lines 168-169 vs previous 181-182). Preserved as-is for
+                    # semantic parity; out of scope to fix during Keto migration
+                    # refactor. Confidence C: pre-existing bug, not being introduced.
                     new_group = Group(base_group_id=group.base_group_id,
                                       subject_object_id=client_id,
                                       subject_client_id=object_id)
                     DBSession.add(new_group)
-                    users = []
-                    for user in group.users:
-                        users += [user]
+                    users = list(group.users)
                     for user in users:
-                        if user in group.users:
-                            group.users.remove(user)
-                        if not user in new_group.users:
-                            new_group.users.append(user)
+                        revoke_user_permission(
+                            user, base,
+                            subject_id=(group.subject_client_id, group.subject_object_id))
+                        add_user_to_group(user, new_group)
                 group.marked_for_deletion = True
             dicti.marked_for_deletion = True
         request.response.status = HTTPOk.code
@@ -331,27 +336,25 @@ def merge_perspectives_api(request):  # TODO: test
                                                          subject_object_id=object_id,
                                                          subject_client_id=client_id).first()
                 if existing:
-                    users = []
-                    for user in group.users:
-                        users += [user]
+                    users = list(group.users)
                     for user in users:
-                        if user in group.users:
-                            group.users.remove(user)
-                        if not user in existing.users:
-                            existing.users.append(user)
+                        revoke_user_permission(
+                            user, base,
+                            subject_id=(group.subject_client_id, group.subject_object_id))
+                        add_user_to_group(user, existing)
                 else:
+                    # Same subject-id swap in constructor as the dictionary-merge
+                    # site above. Preserved for parity; pre-existing bug.
                     new_group = Group(base_group_id=group.base_group_id,
                                       subject_object_id=client_id,
                                       subject_client_id=object_id)
                     DBSession.add(new_group)
-                    users = []
-                    for user in group.users:
-                        users += [user]
+                    users = list(group.users)
                     for user in users:
-                        if user in group.users:
-                            group.users.remove(user)
-                        if not user in new_group.users:
-                            new_group.users.append(user)
+                        revoke_user_permission(
+                            user, base,
+                            subject_id=(group.subject_client_id, group.subject_object_id))
+                        add_user_to_group(user, new_group)
                 group.marked_for_deletion = True
             parent.marked_for_deletion = True
         new_persp.marked_for_deletion = False  # TODO: check where it is deleted
