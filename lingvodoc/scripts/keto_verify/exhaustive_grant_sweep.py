@@ -51,6 +51,7 @@ def main():
         Client,
         DBSession,
         Group,
+        User,
         user_to_group_association,
     )
 
@@ -115,6 +116,8 @@ def main():
 
     # Cache client_id per user_id (many grants per user; one Client lookup per user).
     client_cache = {}
+    # Cache is_active per user_id (for deactivated-gate filter).
+    user_active_cache = {}
 
     def get_client_id(user_id):
         if user_id not in client_cache:
@@ -122,9 +125,16 @@ def main():
             client_cache[user_id] = client.id if client else None
         return client_cache[user_id]
 
+    def is_user_active(user_id):
+        if user_id not in user_active_cache:
+            u = DBSession.query(User).filter_by(id=user_id).first()
+            user_active_cache[user_id] = bool(u and u.is_active)
+        return user_active_cache[user_id]
+
     total = 0
-    allow_mismatches = 0
+    mismatches = 0
     skipped_no_client = 0
+    skipped_deactivated_gate = 0  # inactive user + non-view: check_keto legitimately False
     start = time.monotonic()
     last_report = start
 
@@ -135,6 +145,11 @@ def main():
         if client_id is None:
             skipped_no_client += 1
             continue
+        # Skip inactive users for non-view actions: check_keto's Pre-check 3
+        # legitimately returns False. Not a mismatch.
+        if action != 'view' and not is_user_active(user_id):
+            skipped_deactivated_gate += 1
+            continue
         subject_id = None if override else ((cid, oid) if cid is not None else oid)
         try:
             result = check_keto(client_id, request, action, subject, subject_id)
@@ -142,25 +157,26 @@ def main():
             log.error(
                 '[keto-verify-A] check_keto raised %s on user=%s action=%s subject=%s subject_id=%r override=%s: %s',
                 type(exc).__name__, user_id, action, subject, subject_id, override, exc)
-            allow_mismatches += 1
+            mismatches += 1
             continue
         if not result:
-            log.error(
-                '[keto-verify-A] FAIL grant not honored: user=%s client=%s action=%s subject=%s subject_id=%r override=%s',
-                user_id, client_id, action, subject, subject_id, override)
-            allow_mismatches += 1
+            if mismatches < 30:  # rate-limit to avoid log flood on bulk failures
+                log.error(
+                    '[keto-verify-A] FAIL grant not honored: user=%s client=%s action=%s subject=%s subject_id=%r override=%s',
+                    user_id, client_id, action, subject, subject_id, override)
+            mismatches += 1
 
         if time.monotonic() - last_report >= 2.0:
             log.info(
-                '[keto-verify-A] progress: %d grants checked, %d mismatches, %d skipped (no client).',
-                total, allow_mismatches, skipped_no_client)
+                '[keto-verify-A] progress: %d grants checked, %d mismatches, %d skipped-no-client, %d skipped-deactivated-gate',
+                total, mismatches, skipped_no_client, skipped_deactivated_gate)
             last_report = time.monotonic()
 
     elapsed = time.monotonic() - start
     log.info(
-        '[keto-verify-A] DONE: %d grants checked in %.1fs, %d mismatches, %d skipped (no client).',
-        total, elapsed, allow_mismatches, skipped_no_client)
-    return 0 if allow_mismatches == 0 else 1
+        '[keto-verify-A] DONE: %d grants checked in %.1fs, %d mismatches, %d skipped-no-client, %d skipped-deactivated-gate.',
+        total, elapsed, mismatches, skipped_no_client, skipped_deactivated_gate)
+    return 0 if mismatches == 0 else 1
 
 
 if __name__ == '__main__':
