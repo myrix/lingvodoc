@@ -50,6 +50,78 @@ log = logging.getLogger(__name__)
 
 
 # ---------------------------------------------------------------------
+# Role catalog (Chunk 9.3) — bidirectional map for legacy-compat roles_ids
+# wire format during the Approach-A dual-format transition release.
+# ---------------------------------------------------------------------
+#
+# Keys are `{subject}_{action}` — unique per basegroup in the frozen
+# basegroup table (33 entries). Values are basegroup.id (sparse integer,
+# autoincrement from the original seed).
+#
+# Hand-curated (not DB-derived at runtime): basegroup is frozen; the
+# mapping doesn't change. Lifts the legacy `roles_ids: [Int]` wire
+# format onto its relation-name counterpart used by the
+# `roles_names: [String]` wire format introduced in Chunk 9.3.
+#
+# Regenerate with:
+#   psql -d lingvodoc -tAc "
+#     SELECT subject || '_' || action || ' -> ' || id
+#     FROM basegroup ORDER BY id;"
+#
+# Lifecycle per plan.md Chunk 9.3:
+# - Transition release: both `roles_ids` (via this catalog) and
+#   `roles_names` wire formats work; this catalog is consulted only
+#   when the legacy `roles_ids` path is used.
+# - Cleanup release (post-Chunk-12): catalog deleted; `roles_ids`
+#   removed entirely; `roles_names` is the only wire format.
+ROLE_CATALOG = {
+    'dictionary_create':                    1,
+    'language_create':                      2,
+    'organization_create':                  3,
+    'translation_string_create':            4,
+    'language_edit':                        5,
+    'language_delete':                      6,
+    'dictionary_delete':                    7,
+    'perspective_delete':                   8,
+    'edit_user_edit':                       9,
+    'dictionary_edit':                     10,
+    'dictionary_role_view':                11,
+    'perspective_role_view':               12,
+    'approve_entities_view':               13,
+    'dictionary_role_create':              14,
+    'perspective_role_create':             15,
+    'perspective_role_delete':             16,
+    'dictionary_role_delete':              17,
+    'organization_edit':                   18,
+    'perspective_create':                  19,
+    'perspective_edit':                    20,
+    'lexical_entries_and_entities_create': 21,
+    'lexical_entries_and_entities_view':   22,
+    'approve_entities_create':             23,
+    'approve_entities_delete':             24,
+    'merge_create':                        25,
+    'lexical_entries_and_entities_delete': 26,
+    # Note: basegroup id 27 is absent (gap in autoincrement sequence).
+    'translations_edit':                   28,
+    'translations_delete':                 29,
+    'grant_create':                        30,
+    'grant_approve':                       31,
+    'organization_approve':                32,
+    'dictionary_status_edit':              33,
+    'perspective_status_edit':             34,
+}
+
+# Inverse map: basegroup_id → "<subject>_<action>"
+ROLE_ID_TO_NAME = {v: k for k, v in ROLE_CATALOG.items()}
+
+
+def role_name_from_basegroup(basegroup):
+    """Canonical role_name string for a BaseGroup instance. Used by
+    GraphQL resolvers emitting `roles_names` (Chunk 9.3)."""
+    return f"{basegroup.subject}_{basegroup.action}"
+
+
+# ---------------------------------------------------------------------
 # Keto-write helpers — log-don't-raise wrappers
 # ---------------------------------------------------------------------
 

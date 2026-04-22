@@ -733,22 +733,41 @@ class Dictionary(LingvodocObjectType):  # tested
         if not dictionary or dictionary.marked_for_deletion:
             raise ResponseError(message="Dictionary with such ID doesn`t exists in the system")
 
+        # Chunk 9.3 dual-format: emit both roles_ids (legacy) AND roles_names
+        # (canonical). Source stays SQL during transition; only the wire
+        # format adds roles_names. Cleanup release removes roles_ids.
+        from lingvodoc.permissions import ROLE_ID_TO_NAME
 
         bases = DBSession.query(dbBaseGroup).filter_by(dictionary_default=True)
-        roles_users = defaultdict(list)
-        roles_organizations = defaultdict(list)
+        roles_users_ids = defaultdict(list)
+        roles_users_names = defaultdict(list)
+        roles_organizations_ids = defaultdict(list)
+        roles_organizations_names = defaultdict(list)
         for base in bases:
             group = DBSession.query(dbGroup).filter_by(base_group_id=base.id,
                                                      subject_object_id=object_id,
                                                      subject_client_id=client_id).first()
             if not group:
                 continue
+            role_name = ROLE_ID_TO_NAME.get(base.id)
             for user in group.users:
-                roles_users[user.id].append(base.id)
+                roles_users_ids[user.id].append(base.id)
+                if role_name is not None:
+                    roles_users_names[user.id].append(role_name)
             for org in group.organizations:
-                roles_organizations[org.id].append(base.id)
-        roles_users = [{"user_id": x, "roles_ids": roles_users[x]} for x in roles_users]
-        roles_organizations = [{"user_id": x, "roles_ids": roles_organizations[x]} for x in roles_organizations]
+                roles_organizations_ids[org.id].append(base.id)
+                if role_name is not None:
+                    roles_organizations_names[org.id].append(role_name)
+        roles_users = [
+            {"user_id": x,
+             "roles_ids": roles_users_ids[x],
+             "roles_names": roles_users_names[x]}
+            for x in roles_users_ids]
+        roles_organizations = [
+            {"user_id": x,
+             "roles_ids": roles_organizations_ids[x],
+             "roles_names": roles_organizations_names[x]}
+            for x in roles_organizations_ids]
         return UserAndOrganizationsRoles(roles_users=roles_users, roles_organizations=roles_organizations)
 
     @fetch_object('category')
