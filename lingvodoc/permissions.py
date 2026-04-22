@@ -121,6 +121,23 @@ def role_name_from_basegroup(basegroup):
     return f"{basegroup.subject}_{basegroup.action}"
 
 
+def resolve_role_ids(roles_ids, roles_names):
+    """Dual-format input resolver for Chunk 9.3 mutations.
+
+    Accepts two forms: `roles_ids: [int]` (legacy) OR `roles_names: [str]`
+    (canonical). `roles_names` wins if both supplied. Returns the
+    canonical basegroup-id list used by the existing SQL path
+    (edit_role etc.). Unknown names raise KeyError (clearer than silent
+    skip — prevents partial grants on malformed input).
+
+    Used by add_dictionary_roles, delete_dictionary_roles,
+    add_perspective_roles, delete_perspective_roles in Chunk 9.3.
+    """
+    if roles_names:
+        return [ROLE_CATALOG[n] for n in roles_names]
+    return roles_ids or []
+
+
 # ---------------------------------------------------------------------
 # Keto-write helpers — log-don't-raise wrappers
 # ---------------------------------------------------------------------

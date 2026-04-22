@@ -1393,12 +1393,18 @@ class AddDictionaryRoles(graphene.Mutation):
 
 					}
         }
+
+    Chunk 9.3 dual-format: accepts roles_users / roles_organizations
+    (legacy int lists) OR roles_users_names / roles_organizations_names
+    (canonical string lists). Names win if both supplied on a list.
     """
     class Arguments:
         id = LingvodocID(required=True)
         user_id = graphene.Int(required=True)
         roles_users = graphene.List(graphene.Int)
         roles_organizations = graphene.List(graphene.Int)
+        roles_users_names = graphene.List(graphene.String)
+        roles_organizations_names = graphene.List(graphene.String)
 
     dictionary = graphene.Field(Dictionary)
     triumph = graphene.Boolean()
@@ -1406,11 +1412,11 @@ class AddDictionaryRoles(graphene.Mutation):
     @staticmethod
     @acl_check_by_id("create", "dictionary_role")
     def mutate(root, info, **args):
+        from lingvodoc.permissions import resolve_role_ids
         dictionary_client_id, dictionary_object_id = args.get('id')
         user_id = args.get("user_id")
-        roles_users = args.get('roles_users')
-        roles_organizations = args.get('roles_organizations')
-        # dbdictionary = DBSession.query(dbDictionary).filter_by(client_id=dictionary_client_id, object_id=dictionary_object_id).first()
+        roles_users = resolve_role_ids(args.get('roles_users'), args.get('roles_users_names'))
+        roles_organizations = resolve_role_ids(args.get('roles_organizations'), args.get('roles_organizations_names'))
         dbdictionary = CACHE.get(objects =
             {
                 dbDictionary : (args.get('id'), )
@@ -1438,12 +1444,16 @@ class DeleteDictionaryRoles(graphene.Mutation):
 
                     }
         }
+
+    Chunk 9.3 dual-format: same arg shapes as AddDictionaryRoles.
     """
     class Arguments:
         id = LingvodocID(required=True)
         user_id = graphene.Int(required=True)
         roles_users = graphene.List(graphene.Int)
         roles_organizations = graphene.List(graphene.Int)
+        roles_users_names = graphene.List(graphene.String)
+        roles_organizations_names = graphene.List(graphene.String)
 
     dictionary = graphene.Field(Dictionary)
     triumph = graphene.Boolean()
@@ -1451,11 +1461,11 @@ class DeleteDictionaryRoles(graphene.Mutation):
     @staticmethod
     @acl_check_by_id("delete", "dictionary_role")
     def mutate(root, info, **args):
+        from lingvodoc.permissions import resolve_role_ids
         dictionary_client_id, dictionary_object_id = args.get('id')
         user_id = args.get("user_id")
-        roles_users = args.get('roles_users')
-        roles_organizations = args.get('roles_organizations')
-        # dbdictionary = DBSession.query(dbDictionary).filter_by(client_id=dictionary_client_id, object_id=dictionary_object_id).first()
+        roles_users = resolve_role_ids(args.get('roles_users'), args.get('roles_users_names'))
+        roles_organizations = resolve_role_ids(args.get('roles_organizations'), args.get('roles_organizations_names'))
         dbdictionary = CACHE.get(objects =
             {
                 dbDictionary : (args.get('id'), )

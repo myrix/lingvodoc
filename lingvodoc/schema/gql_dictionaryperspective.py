@@ -1965,12 +1965,18 @@ class AddPerspectiveRoles(graphene.Mutation):
 
                 }
     }
+
+    Chunk 9.3 dual-format: accepts roles_users / roles_organizations
+    (legacy int lists) OR roles_users_names / roles_organizations_names
+    (canonical string lists).
     """
     class Arguments:
         id = LingvodocID(required=True)
         user_id = graphene.Int(required=True)
         roles_users = graphene.List(graphene.Int)
         roles_organizations = graphene.List(graphene.Int)
+        roles_users_names = graphene.List(graphene.String)
+        roles_organizations_names = graphene.List(graphene.String)
 
     perspective = graphene.Field(DictionaryPerspective)
     triumph = graphene.Boolean()
@@ -1978,11 +1984,11 @@ class AddPerspectiveRoles(graphene.Mutation):
     @staticmethod
     @acl_check_by_id("create", "perspective_role")
     def mutate(root, info, **args):
+        from lingvodoc.permissions import resolve_role_ids
         perspective_client_id, perspective_object_id = args.get('id')
         user_id = args.get("user_id")
-        roles_users = args.get('roles_users')
-        roles_organizations = args.get('roles_organizations')
-        # dbperspective = DBSession.query(dbPerspective).filter_by(client_id=perspective_client_id, object_id=perspective_object_id).first()
+        roles_users = resolve_role_ids(args.get('roles_users'), args.get('roles_users_names'))
+        roles_organizations = resolve_role_ids(args.get('roles_organizations'), args.get('roles_organizations_names'))
         dbperspective = CACHE.get(objects =
             {
                 dbPerspective : (args.get('id'), )
@@ -2004,11 +2010,14 @@ class AddPerspectiveRoles(graphene.Mutation):
 
 
 class DeletePerspectiveRoles(graphene.Mutation):
+    """Chunk 9.3 dual-format: same arg shapes as AddPerspectiveRoles."""
     class Arguments:
         id = LingvodocID(required=True)
         user_id = graphene.Int(required=True)
         roles_users = graphene.List(graphene.Int)
         roles_organizations = graphene.List(graphene.Int)
+        roles_users_names = graphene.List(graphene.String)
+        roles_organizations_names = graphene.List(graphene.String)
 
     perspective = graphene.Field(Dictionary)
     triumph = graphene.Boolean()
@@ -2016,10 +2025,11 @@ class DeletePerspectiveRoles(graphene.Mutation):
     @staticmethod
     @acl_check_by_id("delete", "perspective_role")
     def mutate(root, info, **args):
+        from lingvodoc.permissions import resolve_role_ids
         perspective_client_id, perspective_object_id = args.get('id')
         user_id = args.get("user_id")
-        roles_users = args.get('roles_users')
-        roles_organizations = args.get('roles_organizations')
+        roles_users = resolve_role_ids(args.get('roles_users'), args.get('roles_users_names'))
+        roles_organizations = resolve_role_ids(args.get('roles_organizations'), args.get('roles_organizations_names'))
         # dbperspective = DBSession.query(dbPerspective).filter_by(client_id=perspective_client_id,
         #                                                          object_id=perspective_object_id).first()
         dbperspective = CACHE.get(objects =
