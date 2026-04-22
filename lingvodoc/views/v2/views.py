@@ -277,19 +277,8 @@ def translation_service_search(searchstring):
     return response
 
 
-def add_role(name, subject, action, admin, perspective_default=False, dictionary_default=False):
-    base_group = BaseGroup(name=name,
-                           subject=subject,
-                           action=action,
-                           perspective_default=perspective_default,
-                           dictionary_default=dictionary_default)
-    DBSession.add(base_group)
-    DBSession.flush()
-    group = Group(base_group_id=base_group.id, subject_override=True)
-    DBSession.add(group)
-    group.users.append(admin)
-    DBSession.flush()
-    return base_group
+# add_role() helper removed in Keto Chunk 8 dead-code sweep: zero callers;
+# no Keto analog (basegroups are static in namespaces.ts, not runtime-created).
 
 
 @view_config(route_name='testing', renderer='json', permission='admin')

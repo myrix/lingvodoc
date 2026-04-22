@@ -139,8 +139,7 @@ from lingvodoc.queue.celery import celery
 
 from lingvodoc.schema.gql_basegroup import (
     AddUserToBasegroup,
-    BaseGroup,
-    CreateBasegroup)
+    BaseGroup)
 
 from lingvodoc.schema.gql_cognate import (
     CognateAnalysis,
@@ -9302,7 +9301,6 @@ class MyMutations(graphene.ObjectType):
     merge_bulk = MergeBulk.Field()
     move_column = MoveColumn.Field()
     add_roles_bulk = AddRolesBulk.Field()
-    create_basegroup = CreateBasegroup.Field()
     add_user_to_basegroup = AddUserToBasegroup.Field()
     execute_parser = ExecuteParser.Field()
     delete_parser_result = DeleteParserResult.Field()

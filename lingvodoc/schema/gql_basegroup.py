@@ -76,58 +76,9 @@ class BaseGroup(LingvodocObjectType):  # tested
 
 
 
-# Create
-class CreateBasegroup(graphene.Mutation):
-    class Arguments:
-        name = graphene.String(required=True)
-        subject = graphene.String(required=True)
-        action = graphene.String(required=True)
-
-    # Result object
-
-    triumph = graphene.Boolean()
-    basegroup = graphene.Field(BaseGroup)
-    """
-    example:
-    mutation awd{
-        create_basegroup(name:"Can use master of etymologies" subject:"master of etymologies", action:"use"){
-            basegroup{
-                subject
-                action
-                id
-            }
-            triumph
-        }
-        
-    }
-    """
-
-    triumph = graphene.Boolean()
-
-    @staticmethod
-    @client_id_check()
-    def mutate(root, info, **args):
-        name = args.get('name')
-        subject = args.get('subject')
-        action = args.get('action')
-        client_id = info.context.get('client_id')
-        user = dbClient.get_user_by_client_id(client_id)
-        if user.id != 1:
-            raise ResponseError(message="Permission Denied")
-        name_exists = DBSession.query(dbBaseGroup).filter(dbBaseGroup.name==name).first()
-        if name_exists:
-            raise ResponseError(message="Basegroup with such name already exists")
-
-        # new basegroup_creation
-        # TODO: create function
-        db_new_basegroup = dbBaseGroup(name=name, subject=subject, action=action)
-        DBSession.add(db_new_basegroup)
-        DBSession.flush()
-
-
-        gql_basegoup = BaseGroup()
-        gql_basegoup.dbObject = db_new_basegroup
-        return CreateBasegroup(triumph=True, basegroup=gql_basegoup)
+# CreateBasegroup mutation removed in Keto Chunk 8 dead-code sweep: zero
+# callers; basegroups are defined in namespaces.ts loaded at Keto daemon
+# startup (no runtime "create a basegroup" path in the Keto model).
 
 
 class AddUserToBasegroup(graphene.Mutation):
