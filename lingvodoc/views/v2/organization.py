@@ -33,6 +33,11 @@ import logging
 
 log = logging.getLogger(__name__)
 from lingvodoc.utils.creation import add_user_to_group
+from lingvodoc.permissions import (
+    add_user_to_organization,
+    remove_user_from_organization,
+    revoke_user_permission,
+)
 
 
 @view_config(route_name='organizations', renderer='templates/organizations.pt', request_method='GET')
@@ -83,8 +88,8 @@ def create_organization(request):  # TODO: test
 
         organization = Organization(name=name,
                                     about=about)
-        if user not in organization.users:
-            organization.users.append(user)
+        # add_user_to_organization idempotent; guard dropped.
+        add_user_to_organization(user, organization)
         DBSession.add(organization)
         DBSession.flush()
         bases = DBSession.query(BaseGroup).filter_by(subject='organization')
@@ -155,9 +160,12 @@ def edit_organization(request):  # TODO: test
                 if 'add_users' in req:
                     for user_id in req['add_users']:
                         user = DBSession.query(User).filter_by(id=user_id).first()
+                        # Preserve the gated-add shape: only add user to the
+                        # organization's per-basegroup Groups if they weren't
+                        # already in the org. Prevents re-granting perms to a
+                        # user who already had them via the org.
                         if user not in organization.users:
-                            if not user in organization.users:
-                                organization.users.append(user)
+                            add_user_to_organization(user, organization)
                             bases = DBSession.query(BaseGroup).filter_by(subject='organization')
                             for base in bases:
                                 group = DBSession.query(Group).filter_by(base_group_id=base.id,
@@ -168,13 +176,16 @@ def edit_organization(request):  # TODO: test
                         if user_id == creator.id:
                             raise CommonException("You shouldn't delete yourself")
                         user = DBSession.query(User).filter_by(id=user_id).first()
+                        # Preserve gated-remove: only remove from the per-basegroup
+                        # Groups if user is currently in the org.
                         if user in organization.users:
-                            organization.users.remove(user)
+                            remove_user_from_organization(user, organization)
                             bases = DBSession.query(BaseGroup).filter_by(subject='organization')
                             for base in bases:
-                                group = DBSession.query(Group).filter_by(base_group_id=base.id,
-                                                                         subject_object_id=organization.id).first()
-                                group.users.remove(user)
+                                # revoke_user_permission is idempotent; drops
+                                # the explicit `if user in group.users` guard.
+                                revoke_user_permission(
+                                    user, base, subject_id=organization.id)
                 if 'name' in req:
                     organization.name = req['name']
                 if 'about' in req:
