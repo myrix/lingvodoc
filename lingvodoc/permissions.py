@@ -1,20 +1,16 @@
 """Permission grant / revoke helpers.
 
-CHUNK 8 SKELETON (Keto migration plan, plans/2026_04_14_keto_permissions/).
+Chunk 8 + Chunk 9 of the Keto migration plan (plans/2026_04_14_keto_permissions/).
 
 This module is the consolidated entry point for all runtime grant /
 revoke operations. Sibling of `acl.py` (which handles permission CHECKS).
 
-**Status: skeleton (Chunk 8 helpers only, no Keto writes).**
+**Status: Chunk 8 structural + Chunk 9 Keto write-through landed.**
 
-- Chunk 8 lands these helpers as thin wrappers over the existing direct-ORM
-  patterns. Call sites stay unchanged in this chunk; conversion is
-  per-file in Chunk 8's execution sequence.
-- Chunk 9 adds Keto write-through inside each helper body — see the
-  `[CHUNK 9]` markers below for the insertion points.
-- Chunk 8b dead code: `CreateBasegroup` (delete) + `AddUserToBasegroup`
-  (convert to thin wrapper around `grant_user_permission_wildcard`) —
-  not in this skeleton; see plan.md Chunk 8.
+Each helper performs its legacy SQL work first, then mirrors to Keto
+via `keto_client`. Keto failures are LOGGED, not raised — permission
+grants must not break if Keto is unavailable. Drift surfaces in Chunk
+11 shadow mode and is cleaned up by Chunk 11 reconcile_keto.py.
 
 Design intent (preserves call-site behavior of legacy direct ORM):
 - `grant_user_permission`: equivalent to the
@@ -23,23 +19,24 @@ Design intent (preserves call-site behavior of legacy direct ORM):
   rather than an already-constructed `Group`. Creates the `Group` row
   if one doesn't exist for the (basegroup, subject_id) tuple.
 - `grant_user_permissions_bulk`: bulk-insert form for the one
-  Chunk-6-surveyed caller in `views/v2/sync.py:276` that uses
-  `user_to_group_association.insert().values(...)`.
+  Chunk-6-surveyed caller in `views/v2/sync.py:276`.
 - `revoke_user_permission`: inverse of grant_user_permission. No-op if
   the grant doesn't exist (idempotent).
-- `add_user_to_organization`: equivalent to
-  `if user not in organization.users: organization.users.append(user)`.
-- `remove_user_from_organization`: equivalent to
-  `organization.users.remove(user)` with safe-no-op on absence.
+- `add_user_to_organization` / `remove_user_from_organization`:
+  organization membership ops; Keto mirror uses the `organization`
+  namespace with `members` relation.
 
 NOT in scope here:
 - Permission CHECKS (acl.py — `check_direct`, `check_keto`)
 - Enumeration READS (Chunk 9.3 — Keto list helpers)
-- The Chunk-9 Keto write-through bodies (placeholder comments only)
 """
+
+import logging
 
 from sqlalchemy.orm.exc import NoResultFound
 
+from lingvodoc import keto_client
+from lingvodoc.keto_client import ALL, encode_object
 from lingvodoc.models import (
     BaseGroup,
     DBSession,
@@ -48,6 +45,80 @@ from lingvodoc.models import (
     User,
     user_to_group_association,
 )
+
+log = logging.getLogger(__name__)
+
+
+# ---------------------------------------------------------------------
+# Keto-write helpers — log-don't-raise wrappers
+# ---------------------------------------------------------------------
+
+
+def _keto_write_tuples_safe(entries):
+    """Wrap keto_client.write_tuples with log-don't-raise. Per plan.md
+    Chunk 9: Keto unavailability must NOT break permission grants in the
+    app. Shadow mode (Chunk 11) + reconciliation (Chunk 11) surface and
+    clean up any drift."""
+    try:
+        keto_client.write_tuples(entries)
+    except Exception as exc:
+        log.warning(
+            "[keto-write] write_tuples failed (%s): %s — entries=%r. "
+            "SQL side succeeded; Chunk 11 shadow/reconcile will catch drift.",
+            type(exc).__name__, exc, entries)
+
+
+def _keto_delete_tuple_safe(namespace, obj, relation, user_id):
+    """Wrap keto_client.delete_tuple with log-don't-raise. See
+    _keto_write_tuples_safe docstring for rationale."""
+    try:
+        keto_client.delete_tuple(namespace, obj, relation, user_id)
+    except Exception as exc:
+        log.warning(
+            "[keto-write] delete_tuple failed (%s): %s — "
+            "namespace=%s obj=%s relation=%s user_id=%s. "
+            "SQL side succeeded; Chunk 11 shadow/reconcile will catch drift.",
+            type(exc).__name__, exc, namespace, obj, relation, user_id)
+
+
+def _keto_tuples_for_bulk_entries(entries):
+    """Translate (user_id, group_id) pairs into Keto tuple shapes.
+
+    Pre-fetches groups + basegroups in bulk via a single JOIN query to
+    avoid N+1. Used by grant_user_permissions_bulk's Keto mirror.
+    """
+    group_ids = [gid for (_, gid) in entries]
+    if not group_ids:
+        return []
+    # Single query fetches Group + its BaseGroup parent for each group_id.
+    rows = (
+        DBSession.query(Group, BaseGroup)
+        .join(BaseGroup, Group.base_group_id == BaseGroup.id)
+        .filter(Group.id.in_(group_ids))
+        .all()
+    )
+    by_group_id = {g.id: (g, bg) for g, bg in rows}
+    tuples = []
+    for user_id, group_id in entries:
+        if group_id not in by_group_id:
+            log.warning(
+                "[keto-write] bulk entry user_id=%s group_id=%s: Group not found; skipping Keto mirror.",
+                user_id, group_id)
+            continue
+        g, bg = by_group_id[group_id]
+        if g.subject_override:
+            obj = ALL
+        elif g.subject_client_id is not None and g.subject_object_id is not None:
+            obj = f"{g.subject_client_id}_{g.subject_object_id}"
+        elif g.subject_object_id is not None:
+            obj = str(g.subject_object_id)
+        else:
+            log.warning(
+                "[keto-write] bulk entry: Group %s has no subject shape; skipping.",
+                group_id)
+            continue
+        tuples.append((bg.subject, obj, bg.action, user_id))
+    return tuples
 
 
 # ---------------------------------------------------------------------
@@ -118,11 +189,11 @@ def grant_user_permission(
     if user not in group.users:
         group.users.append(user)
 
-    # --- [CHUNK 9] Keto mirror placeholder ---
-    # obj = ALL if subject_override else encode_object(subject_id)
-    # keto_client.write_tuples([
-    #     (basegroup.subject, obj, basegroup.action, user.id)
-    # ])
+    # --- Keto mirror ---
+    obj = ALL if subject_override else encode_object(subject_id)
+    _keto_write_tuples_safe([
+        (basegroup.subject, obj, basegroup.action, user.id)
+    ])
 
     return group
 
@@ -138,15 +209,15 @@ def grant_user_permissions_bulk(entries):
     """
     # --- SQL path (Chunk 8 body) ---
 
+    entries = list(entries)
     rows = [{"user_id": uid, "group_id": gid} for (uid, gid) in entries]
     if rows:
         DBSession.execute(user_to_group_association.insert().values(rows))
 
-    # --- [CHUNK 9] Keto mirror placeholder ---
-    # Translate (user_id, group_id) pairs into Keto tuple shapes. Need to
-    # look up the basegroup + subject_id for each group_id. Pre-fetch
-    # groups in bulk to avoid N+1.
-    # keto_client.write_tuples(keto_tuples_for(entries))
+    # --- Keto mirror ---
+    keto_tuples = _keto_tuples_for_bulk_entries(entries)
+    if keto_tuples:
+        _keto_write_tuples_safe(keto_tuples)
 
 
 def revoke_user_permission(
@@ -183,9 +254,9 @@ def revoke_user_permission(
     if group is not None and user in group.users:
         group.users.remove(user)
 
-    # --- [CHUNK 9] Keto mirror placeholder ---
-    # obj = ALL if subject_override else encode_object(subject_id)
-    # keto_client.delete_tuple(basegroup.subject, obj, basegroup.action, user.id)
+    # --- Keto mirror ---
+    obj = ALL if subject_override else encode_object(subject_id)
+    _keto_delete_tuple_safe(basegroup.subject, obj, basegroup.action, user.id)
 
 
 # ---------------------------------------------------------------------
@@ -204,10 +275,10 @@ def add_user_to_organization(user, organization):
     if user not in organization.users:
         organization.users.append(user)
 
-    # --- [CHUNK 9] Keto mirror placeholder ---
-    # keto_client.write_tuples([
-    #     ('organization', str(organization.id), 'members', user.id)
-    # ])
+    # --- Keto mirror ---
+    _keto_write_tuples_safe([
+        ('organization', str(organization.id), 'members', user.id)
+    ])
 
 
 def remove_user_from_organization(user, organization):
@@ -217,9 +288,9 @@ def remove_user_from_organization(user, organization):
     if user in organization.users:
         organization.users.remove(user)
 
-    # --- [CHUNK 9] Keto mirror placeholder ---
-    # keto_client.delete_tuple(
-    #     'organization', str(organization.id), 'members', user.id)
+    # --- Keto mirror ---
+    _keto_delete_tuple_safe(
+        'organization', str(organization.id), 'members', user.id)
 
 
 # ---------------------------------------------------------------------
