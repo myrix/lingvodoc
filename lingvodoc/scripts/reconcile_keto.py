@@ -67,29 +67,44 @@ TARGET_NAMESPACES = [
     'translations',
 ]
 
-# Per-namespace: the main-DB model class whose existence determines
-# whether a Keto tuple's object_id is still valid. Most resource
-# namespaces share a model with their _role / _status sibling namespaces
-# (they're permissions ON the same resource, not separate resources).
+# Per-namespace: LIST of main-DB model classes that a tuple's (cid, oid)
+# might reference. A tuple is KEPT if its (cid, oid) exists in ANY of the
+# listed models; dropped as orphan only if none match.
 #
-# 'merge' is perspective-scoped per plan.md Chunk 3. 'edit_user' acts on
-# user identity (single-int subject_id matching User.id).
-NS_TO_MODEL = {
-    'dictionary': 'Dictionary',
-    'dictionary_role': 'Dictionary',
-    'dictionary_status': 'Dictionary',
-    'perspective': 'DictionaryPerspective',
-    'perspective_role': 'DictionaryPerspective',
-    'perspective_status': 'DictionaryPerspective',
-    'approve_entities': 'DictionaryPerspective',
-    'lexical_entries_and_entities': 'DictionaryPerspective',
-    'merge': 'DictionaryPerspective',
-    'language': 'Language',
-    'translations': 'TranslationGist',
-    'translation_string': 'TranslationAtom',
-    'edit_user': 'User',
-    'grant': 'Grant',
-    'organization': 'Organization',
+# Multi-model mapping is necessary because some namespaces have grants
+# targeting multiple resource types in practice:
+# - 'merge': actually targets Dictionary (not DictionaryPerspective as
+#   one might guess from the merge operation shape; merge grants in the
+#   source data all reference dictionary rows).
+# - 'perspective': some grants target Dictionary (6479 groups), others
+#   target DictionaryPerspective (17706 groups).
+# - 'translations': split between TranslationGist (15110) and
+#   TranslationAtom (26013).
+#
+# Audit command to re-derive these mappings:
+#   psql -d lingvodoc -tAc "
+#     SELECT bg.subject,
+#       SUM(CASE WHEN EXISTS (SELECT 1 FROM <TABLE> WHERE client_id=g.subject_client_id AND object_id=g.subject_object_id) THEN 1 ELSE 0 END) AS in_<TABLE>,
+#       ...
+#     FROM \"group\" g JOIN basegroup bg ON g.base_group_id=bg.id
+#     WHERE g.subject_client_id IS NOT NULL
+#     GROUP BY bg.subject;"
+NS_TO_MODELS = {
+    'dictionary':                   ['Dictionary'],
+    'dictionary_role':              ['Dictionary'],
+    'dictionary_status':            ['Dictionary'],
+    'merge':                        ['Dictionary'],
+    'perspective':                  ['DictionaryPerspective', 'Dictionary'],
+    'perspective_role':             ['DictionaryPerspective'],
+    'perspective_status':           ['DictionaryPerspective'],
+    'approve_entities':             ['DictionaryPerspective'],
+    'lexical_entries_and_entities': ['DictionaryPerspective'],
+    'language':                     ['Language'],
+    'translations':                 ['TranslationGist', 'TranslationAtom'],
+    'translation_string':           ['TranslationAtom'],
+    'edit_user':                    ['User'],
+    'grant':                        ['Grant'],
+    'organization':                 ['Organization'],
 }
 
 
@@ -113,20 +128,28 @@ def parse_object(s):
     return ('single', None, int(s))
 
 
-def main_db_row_exists(model_name, parsed, DBSession, models_module):
-    """True iff the main-DB row identified by `parsed` exists for `model_name`."""
-    Model = getattr(models_module, model_name)
+def main_db_row_exists(model_names, parsed, DBSession, models_module):
+    """True iff the main-DB row identified by `parsed` exists in ANY of
+    the listed model classes. Multi-model namespaces (merge, perspective,
+    translations) need this because their grants target different
+    resource types in the source data — dropping based on a single model
+    would lose legitimate tuples."""
     kind, cid, oid = parsed
-    if kind == 'compound':
-        return DBSession.query(Model).filter_by(
-            client_id=cid, object_id=oid).first() is not None
-    elif kind == 'single':
-        return DBSession.query(Model).filter_by(id=oid).first() is not None
-    elif kind == 'wildcard':
+    if kind == 'wildcard':
         # Caller should have filtered wildcards before reaching here.
         return True
-    else:
-        raise ValueError(f'unknown parsed kind: {kind}')
+    for model_name in model_names:
+        Model = getattr(models_module, model_name)
+        if kind == 'compound':
+            if DBSession.query(Model).filter_by(
+                    client_id=cid, object_id=oid).first() is not None:
+                return True
+        elif kind == 'single':
+            if DBSession.query(Model).filter_by(id=oid).first() is not None:
+                return True
+        else:
+            raise ValueError(f'unknown parsed kind: {kind}')
+    return False
 
 
 # ---------------------------------------------------------------------
@@ -164,10 +187,10 @@ def main():
     per_ns = {}
 
     for ns in namespaces:
-        if ns not in NS_TO_MODEL:
-            log.error(f'no NS_TO_MODEL mapping for namespace {ns!r}; skipping')
+        if ns not in NS_TO_MODELS:
+            log.error(f'no NS_TO_MODELS mapping for namespace {ns!r}; skipping')
             continue
-        model_name = NS_TO_MODEL[ns]
+        model_names = NS_TO_MODELS[ns]
         per_ns[ns] = {'walked': 0, 'kept': 0, 'dropped': 0, 'wildcard': 0, 'parse_error': 0}
         start = time.monotonic()
         last_report = start
@@ -192,7 +215,7 @@ def main():
                 if parsed[0] == 'wildcard':
                     per_ns[ns]['wildcard'] += 1
                     continue
-                if main_db_row_exists(model_name, parsed, models.DBSession, models):
+                if main_db_row_exists(model_names, parsed, models.DBSession, models):
                     per_ns[ns]['kept'] += 1
                 else:
                     if args.dry_run:
