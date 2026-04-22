@@ -44,21 +44,33 @@ def main():
     request = pyramid_env['request']
 
     from lingvodoc import keto_client
-    from lingvodoc.acl import check_keto
     from lingvodoc.keto_client import ALL, encode_object
     from lingvodoc.models import (
         BaseGroup,
-        Client,
         DBSession,
         Group,
-        User,
         user_to_group_association,
     )
 
+    def check_tuple_exists(subject, override, cid, oid, user_id):
+        """Raw check: does the exact Keto tuple for this grant exist?
+        Bypasses check_keto's gates (anonymous/approve_entities/deactivated)
+        because those are semantic overlays — this procedure is about
+        "SQL grant → Keto tuple presence", not full permission resolution.
+        Using batch_check directly gives a clean, gate-free answer."""
+        if override:
+            obj = ALL
+        elif cid is not None and oid is not None:
+            obj = f"{cid}_{oid}"
+        elif oid is not None:
+            obj = str(oid)
+        else:
+            return None  # malformed
+        return keto_client.batch_check([(subject, obj, action, user_id)])[0]
+
     # ---- Self-test ----
     if not args.skip_self_test:
-        log.info('[keto-verify-A] self-test: pick one grant, remove Keto tuple, verify check_keto returns False, restore...')
-        # Find a plausible grant: any (user, group, basegroup) triple
+        log.info('[keto-verify-A] self-test: pick one grant, remove Keto tuple, verify raw check returns False, restore...')
         sample_row = (
             DBSession.query(
                 BaseGroup.subject, BaseGroup.action,
@@ -72,10 +84,6 @@ def main():
             log.error('[keto-verify-A] self-test: no grants in SQL; cannot sample.')
             return 1
         subject, action, cid, oid, override, user_id = sample_row
-        client = DBSession.query(Client).filter_by(user_id=user_id).first()
-        if client is None:
-            log.error('[keto-verify-A] self-test: no Client for user_id=%s.', user_id)
-            return 1
         if override:
             obj = ALL
         elif cid is not None and oid is not None:
@@ -85,21 +93,20 @@ def main():
         else:
             log.error('[keto-verify-A] self-test: malformed sample row.')
             return 1
-        subject_id = None if override else ((cid, oid) if cid is not None else oid)
 
         # Remove the Keto tuple for this grant
         keto_client.delete_tuple(subject, obj, action, user_id)
-        # Verify check_keto returns False
-        result = check_keto(client.id, request, action, subject, subject_id)
+        # Verify raw tuple check returns False
+        result = check_tuple_exists(subject, override, cid, oid, user_id)
         # Restore
         keto_client.write_tuples([(subject, obj, action, user_id)])
         if result:
             log.error(
-                '[keto-verify-A] self-test FAIL: check_keto returned True after removing Keto tuple — '
+                '[keto-verify-A] self-test FAIL: raw check returned True after removing Keto tuple — '
                 'tool would miss real mismatches. Aborting.')
             return 1
         log.info(
-            '[keto-verify-A] self-test PASS: check_keto correctly returned False for removed tuple; tool is sensitive.')
+            '[keto-verify-A] self-test PASS: raw check correctly returned False for removed tuple; tool is sensitive.')
 
     # ---- Real sweep ----
     log.info('[keto-verify-A] starting exhaustive grant sweep...')
@@ -114,68 +121,43 @@ def main():
     if args.limit_rows:
         query = query.limit(args.limit_rows)
 
-    # Cache client_id per user_id (many grants per user; one Client lookup per user).
-    client_cache = {}
-    # Cache is_active per user_id (for deactivated-gate filter).
-    user_active_cache = {}
-
-    def get_client_id(user_id):
-        if user_id not in client_cache:
-            client = DBSession.query(Client).filter_by(user_id=user_id).first()
-            client_cache[user_id] = client.id if client else None
-        return client_cache[user_id]
-
-    def is_user_active(user_id):
-        if user_id not in user_active_cache:
-            u = DBSession.query(User).filter_by(id=user_id).first()
-            user_active_cache[user_id] = bool(u and u.is_active)
-        return user_active_cache[user_id]
-
     total = 0
     mismatches = 0
-    skipped_no_client = 0
-    skipped_deactivated_gate = 0  # inactive user + non-view: check_keto legitimately False
+    malformed = 0
     start = time.monotonic()
     last_report = start
 
     for row in query.yield_per(500):
         subject, action, cid, oid, override, user_id = row
         total += 1
-        client_id = get_client_id(user_id)
-        if client_id is None:
-            skipped_no_client += 1
-            continue
-        # Skip inactive users for non-view actions: check_keto's Pre-check 3
-        # legitimately returns False. Not a mismatch.
-        if action != 'view' and not is_user_active(user_id):
-            skipped_deactivated_gate += 1
-            continue
-        subject_id = None if override else ((cid, oid) if cid is not None else oid)
         try:
-            result = check_keto(client_id, request, action, subject, subject_id)
+            result = check_tuple_exists(subject, override, cid, oid, user_id)
         except Exception as exc:
             log.error(
-                '[keto-verify-A] check_keto raised %s on user=%s action=%s subject=%s subject_id=%r override=%s: %s',
-                type(exc).__name__, user_id, action, subject, subject_id, override, exc)
+                '[keto-verify-A] batch_check raised %s on user=%s action=%s subject=%s override=%s cid=%s oid=%s: %s',
+                type(exc).__name__, user_id, action, subject, override, cid, oid, exc)
             mismatches += 1
             continue
+        if result is None:
+            malformed += 1
+            continue
         if not result:
-            if mismatches < 30:  # rate-limit to avoid log flood on bulk failures
+            if mismatches < 30:  # rate-limit log flood on bulk failures
                 log.error(
-                    '[keto-verify-A] FAIL grant not honored: user=%s client=%s action=%s subject=%s subject_id=%r override=%s',
-                    user_id, client_id, action, subject, subject_id, override)
+                    '[keto-verify-A] FAIL tuple missing: user=%s action=%s subject=%s cid=%s oid=%s override=%s',
+                    user_id, action, subject, cid, oid, override)
             mismatches += 1
 
         if time.monotonic() - last_report >= 2.0:
             log.info(
-                '[keto-verify-A] progress: %d grants checked, %d mismatches, %d skipped-no-client, %d skipped-deactivated-gate',
-                total, mismatches, skipped_no_client, skipped_deactivated_gate)
+                '[keto-verify-A] progress: %d grants checked, %d mismatches, %d malformed',
+                total, mismatches, malformed)
             last_report = time.monotonic()
 
     elapsed = time.monotonic() - start
     log.info(
-        '[keto-verify-A] DONE: %d grants checked in %.1fs, %d mismatches, %d skipped-no-client, %d skipped-deactivated-gate.',
-        total, elapsed, mismatches, skipped_no_client, skipped_deactivated_gate)
+        '[keto-verify-A] DONE: %d grants checked in %.1fs, %d mismatches, %d malformed.',
+        total, elapsed, mismatches, malformed)
     return 0 if mismatches == 0 else 1
 
 
