@@ -948,6 +948,9 @@ def edit_role(dict_or_persp, user_id, role_id, client_id, organization=False, di
 
         if user:
             if organization:
+                # Org-to-group branch preserved as-is. organization_to_group_association
+                # has 0 rows in production (plan.md Chunk 3); no Chunk 8 helper
+                # exists for org-to-group. Code path effectively dead.
                 if org:
                     if action == "delete":
                             if org in group.organizations:
@@ -959,11 +962,21 @@ def edit_role(dict_or_persp, user_id, role_id, client_id, organization=False, di
                 if action == "delete":
                     if user.id == userlogged.id:
                         raise ResponseError(message="Cannot delete roles from self")
-                    if user in group.users:
-                        group.users.remove(user)
+                    # was: `if user in group.users: group.users.remove(user)` —
+                    # revoke_user_permission is idempotent (no-op if not present),
+                    # so semantic-equivalent. Chunk 9 will add Keto mirror inside.
+                    from lingvodoc.permissions import revoke_user_permission
+                    revoke_user_permission(
+                        user=user, basegroup=base,
+                        subject_id=(dict_or_persp.client_id, dict_or_persp.object_id))
                 else:
-                    if user not in group.organizations:
-                        group.users.append(user)
+                    # was: `if user not in group.organizations: group.users.append(user)` —
+                    # the legacy check `user not in group.organizations` was a bug
+                    # (User can't be in an Organization list; always True). Effective
+                    # semantic was "always idempotent-append to group.users". Delegate
+                    # to add_user_to_group which does proper idempotency via the
+                    # Chunk 8 wrapper.
+                    add_user_to_group(user, group)
 
 
 def find_lexical_entries_by_tags(tags, field_client_id, field_object_id):
