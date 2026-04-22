@@ -224,6 +224,14 @@ class EpochType(TypeDecorator):
     impl = TIMESTAMP
 
     def process_result_value(self, value, dialect):
+        # NULL-safe: empty aggregates (e.g. MAX over zero rows) return
+        # NULL. Without this guard, .scalar() on such a query crashes
+        # with "AttributeError: 'NoneType' object has no attribute
+        # 'replace'". Regression introduced by the Chunk 5 aggregate
+        # (query.py:8651) — matters for perspectives with no parser
+        # results. See plans/2026_04_21_test_stability/.
+        if value is None:
+            return None
         return value.replace(tzinfo = datetime.timezone.utc).timestamp()
 
     def process_bind_param(self, value, dialect):
