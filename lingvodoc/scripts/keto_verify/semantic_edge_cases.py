@@ -22,23 +22,25 @@ import sys
 import pyramid.paster as paster
 
 
-# Test data identifiers (verified against fresh prod-data snapshot at
-# Chunk 7.5 execution time; UPDATE before running on a different snapshot).
+# Test data identifiers — filled in 2026-04-24 from the dev DB snapshot
+# currently in container (workspace lingvodoc DB). UPDATE if run on a
+# different snapshot.
 #
-# These come from reference/dev_mode_host.md "test passwords" section +
-# typical published-perspective IDs in the dev DB.
-ADMIN_USER_ID = 1                          # admin account
-DEACTIVATED_USER_ID = 141                  # inactive test account
-ANONYMOUS_USER_ID = None                   # not signed in
+# Client IDs, not user IDs — check_keto/check_direct take client_id,
+# resolve to user internally via Client.get_user_by_client_id.
+ADMIN_CLIENT_ID = 2                        # client belonging to admin user (id=1)
+DEACTIVATED_CLIENT_ID = 2999               # client belonging to inactive user 141
+ANONYMOUS_CLIENT_ID = None                 # not signed in
 
-# Specific perspectives — choose by state for the published/WiP cases.
-# (cid, oid) tuples; replace with valid IDs from the target DB.
-PUBLISHED_PERSPECTIVE_ID = None            # TODO: fill in for the target DB
-WIP_PERSPECTIVE_ID = None                  # TODO: fill in
-LIMITED_ACCESS_PERSPECTIVE_ID = None       # TODO: fill in
+# Specific perspectives — tuple (client_id, object_id).
+PUBLISHED_PERSPECTIVE_ID = (69, 5)         # Published state
+WIP_PERSPECTIVE_ID = (1328, 2)             # WiP state
+LIMITED_ACCESS_PERSPECTIVE_ID = (1574, 195278)  # Limited access state
 
 # Specific dictionary used for grant-vs-no-grant tests.
-SAMPLE_DICTIONARY_ID = None                # TODO: fill in
+# (3206, 5) is a dictionary where user 141 (deactivated) has dictionary/delete grant —
+# exercises the deactivated-user deny gate meaningfully.
+SAMPLE_DICTIONARY_ID = (3206, 5)
 
 
 def main():
@@ -46,19 +48,15 @@ def main():
         sys.exit(
             'Usage: python -m lingvodoc.scripts.keto_verify.semantic_edge_cases <config.ini>')
     config_path = sys.argv[1]
-    paster.bootstrap(config_path)
+    pyramid_env = paster.bootstrap(config_path)
     paster.setup_logging(config_path)
     log = logging.getLogger('keto-verify-E')
 
     from lingvodoc.acl import check_direct, check_keto
 
-    # The Pyramid request object expected by check_direct/check_keto.
-    # Synthesized minimally; real call sites pass the full request, but
-    # check_direct only uses request for cookies/auth fallback (which we
-    # bypass by passing client_id directly).
-    class _MockRequest:
-        cookies = {}
-    request = _MockRequest()
+    # Use the real Pyramid request from bootstrap so check_direct can
+    # access request.registry.settings for desktop/central-server gates.
+    request = pyramid_env['request']
 
     failed = 0
     passed = 0
@@ -77,77 +75,65 @@ def main():
             log.error(f'[keto-verify-E] FAIL  {label}  direct={d} keto={k} expected={expected} agree={agree}')
 
     # 1. Anonymous user + Published perspective view → allow
-    if PUBLISHED_PERSPECTIVE_ID is not None:
-        assert_pair(
-            ANONYMOUS_USER_ID, 'view', 'perspective', PUBLISHED_PERSPECTIVE_ID,
-            expected=True,
-            label='anonymous-view-published')
+    assert_pair(
+        ANONYMOUS_CLIENT_ID, 'view', 'perspective', PUBLISHED_PERSPECTIVE_ID,
+        expected=True,
+        label='anonymous-view-published')
 
     # 2. Anonymous user + WiP perspective view → deny
-    if WIP_PERSPECTIVE_ID is not None:
-        assert_pair(
-            ANONYMOUS_USER_ID, 'view', 'perspective', WIP_PERSPECTIVE_ID,
-            expected=False,
-            label='anonymous-view-wip')
+    assert_pair(
+        ANONYMOUS_CLIENT_ID, 'view', 'perspective', WIP_PERSPECTIVE_ID,
+        expected=False,
+        label='anonymous-view-wip')
 
     # 3. Anonymous user + Limited-access perspective view → allow
-    if LIMITED_ACCESS_PERSPECTIVE_ID is not None:
-        assert_pair(
-            ANONYMOUS_USER_ID, 'view', 'perspective', LIMITED_ACCESS_PERSPECTIVE_ID,
-            expected=True,
-            label='anonymous-view-limited-access')
+    assert_pair(
+        ANONYMOUS_CLIENT_ID, 'view', 'perspective', LIMITED_ACCESS_PERSPECTIVE_ID,
+        expected=True,
+        label='anonymous-view-limited-access')
 
     # 4. Anonymous user + edit action → deny (regardless of state)
-    if PUBLISHED_PERSPECTIVE_ID is not None:
-        assert_pair(
-            ANONYMOUS_USER_ID, 'edit', 'perspective', PUBLISHED_PERSPECTIVE_ID,
-            expected=False,
-            label='anonymous-edit-published')
+    assert_pair(
+        ANONYMOUS_CLIENT_ID, 'edit', 'perspective', PUBLISHED_PERSPECTIVE_ID,
+        expected=False,
+        label='anonymous-edit-published')
 
-    # 5. Deactivated user + view action with grant → allow (view is exception)
-    if PUBLISHED_PERSPECTIVE_ID is not None:
-        assert_pair(
-            DEACTIVATED_USER_ID, 'view', 'perspective', PUBLISHED_PERSPECTIVE_ID,
-            expected=True,
-            label='deactivated-view-with-grant')
+    # 5. Deactivated user + view action with grant → allow (view action
+    # bypasses the deactivation gate). User 141 has
+    # lexical_entries_and_entities/view grant on (3339, 43); no
+    # approve_entities-style state bypass applies here, so a straight
+    # grant check via the deactivated-user/view allowlist path.
+    assert_pair(
+        DEACTIVATED_CLIENT_ID, 'view', 'lexical_entries_and_entities', (3339, 43),
+        expected=True,
+        label='deactivated-view-with-grant')
 
     # 6. Deactivated user + edit action → deny (regardless of grant)
-    if SAMPLE_DICTIONARY_ID is not None:
-        assert_pair(
-            DEACTIVATED_USER_ID, 'edit', 'dictionary', SAMPLE_DICTIONARY_ID,
-            expected=False,
-            label='deactivated-edit-deny')
+    assert_pair(
+        DEACTIVATED_CLIENT_ID, 'edit', 'dictionary', SAMPLE_DICTIONARY_ID,
+        expected=False,
+        label='deactivated-edit-deny')
 
-    # 7. approve_entities perspective-state bypass — admin gets True even
-    # without explicit grant on Published perspectives.
-    if PUBLISHED_PERSPECTIVE_ID is not None:
-        assert_pair(
-            ADMIN_USER_ID, 'view', 'approve_entities', PUBLISHED_PERSPECTIVE_ID,
-            expected=True,
-            label='approve-entities-bypass-published')
+    # 7. approve_entities perspective-state bypass — admin gets True
+    # on Published perspectives regardless of explicit grant.
+    assert_pair(
+        ADMIN_CLIENT_ID, 'view', 'approve_entities', PUBLISHED_PERSPECTIVE_ID,
+        expected=True,
+        label='approve-entities-bypass-published')
 
     # 8. approve_entities on WiP perspective — falls through to normal grant check.
-    if WIP_PERSPECTIVE_ID is not None:
-        # Admin should still pass via normal grant; non-admin would need explicit.
-        assert_pair(
-            ADMIN_USER_ID, 'view', 'approve_entities', WIP_PERSPECTIVE_ID,
-            expected=True,
-            label='approve-entities-wip-admin')
+    # Admin has wildcard, so passes.
+    assert_pair(
+        ADMIN_CLIENT_ID, 'view', 'approve_entities', WIP_PERSPECTIVE_ID,
+        expected=True,
+        label='approve-entities-wip-admin')
 
-    # 9. Wildcard subject_override precedence — admin has wildcard create on dictionary;
-    # specific dictionaries should also pass.
-    if SAMPLE_DICTIONARY_ID is not None:
-        assert_pair(
-            ADMIN_USER_ID, 'create', 'dictionary', SAMPLE_DICTIONARY_ID,
-            expected=True,
-            label='wildcard-precedence-admin-create-dict')
-
-    # 10. Org-mediated grant queries → both functions return False (no
-    # org grants exist in source DB).
-    if SAMPLE_DICTIONARY_ID is not None:
-        # User without dictionary grant. (Pick any non-admin user with no grants.)
-        # Currently SHARED with case 6 — same expected behavior.
-        pass  # placeholder; specific user lookup at execution time.
+    # 9. Wildcard subject_override precedence — admin has wildcard create on
+    # dictionary; specific dictionaries should pass via the wildcard.
+    assert_pair(
+        ADMIN_CLIENT_ID, 'create', 'dictionary', SAMPLE_DICTIONARY_ID,
+        expected=True,
+        label='wildcard-precedence-admin-create-dict')
 
     # ---- Summary ----
 
