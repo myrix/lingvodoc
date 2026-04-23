@@ -211,20 +211,38 @@ def _keto_tuples_for_bulk_entries(entries):
 
 
 # ---------------------------------------------------------------------
-# Grant / revoke — Group-based permissions
+# Grant / revoke — Group-based permissions — dispatch/direct/keto/shadow
 # ---------------------------------------------------------------------
+#
+# Chunk 11.5 architectural symmetry with acl.check_* family:
+#
+#   grant_dispatch          ─┬─ KETO_ENABLED → grant_keto
+#                            ├─ SHADOW_MODE  → grant_shadow  (direct + keto)
+#                            └─ default      → grant_direct  (SQL only)
+#
+#   grant_direct     : SQL group lookup/create + user membership append
+#   grant_keto       : Keto tuple write; with dedup=True, check-before-insert
+#   grant_shadow     : run both; no explicit comparison signal (reconcile
+#                      covers that at batch granularity). Functionally
+#                      equivalent to the pre-refactor dual-write behavior.
+#
+# Same shape for revoke, bulk, org membership (see sections below).
+# Dedup is a parameter on the grant family (orthogonal to backend
+# selection). Legacy function names kept as thin aliases — callsites
+# unchanged.
+#
+# Post-Chunk-12 simplification: delete the *_direct backends (their
+# tables are gone); dispatch reduces to keto / shadow; or remove
+# dispatch entirely and call keto directly from aliases.
 
 
-def _ensure_group_and_membership(
-    user, basegroup, subject_id=None, subject_override=False
-):
-    """SQL-side dedup-safe membership ensure: looks up or creates the
-    Group row for (basegroup, subject_id/override), then ensures the
-    user is a member. Returns the Group row.
+def grant_direct(user, basegroup, subject_id=None, subject_override=False):
+    """SQL-side grant: look up or create the Group row for (basegroup,
+    subject_id/override), then ensure user is a member. Returns the
+    Group row.
 
-    Shared between grant_user_permission and grant_user_permission_dedup;
-    extracted because the SQL side is identical, only the Keto-side
-    handling differs between the two.
+    Backend for `grant_dispatch` when KETO_ENABLED=False and SHADOW_MODE=False.
+    Idempotent (no duplicate SQL row if user already in group).
     """
     if subject_override:
         group = (
@@ -265,114 +283,117 @@ def _ensure_group_and_membership(
     return group
 
 
-def grant_user_permission(
-    user, basegroup, subject_id=None, subject_override=False
-):
-    """Grant `user` the permission identified by `basegroup` on the
-    resource identified by `subject_id` (or wildcard if
-    `subject_override=True`).
+def grant_keto(user, basegroup, subject_id=None, subject_override=False, dedup=False):
+    """Keto-side grant: write the relation tuple for (basegroup.subject,
+    encoded_object, basegroup.action, user.id). Returns None (no SQL
+    Group row involved).
 
-    Behavior matches the legacy direct-ORM pattern:
-        if user not in group.users: group.users.append(user)
+    When `dedup=True`, check Keto first and skip insert if the tuple
+    already exists — guards against Keto's non-idempotent inserts
+    (see Chunk 6 finding) in script loops where the same grant may
+    repeat. Adds one Keto check RPC (~1-2ms localhost) per call.
 
-    Group row is created on-demand if (basegroup, subject_id, override)
-    doesn't already exist. SQL side is idempotent (no duplicate row if
-    user already in group). **Keto side is NOT** — repeated calls write
-    duplicate tuples per Chunk 6's "Keto inserts are not idempotent"
-    finding. For runtime request flows (single grant per call) this is
-    fine. For script-style loops where the same grant may be replayed,
-    use `grant_user_permission_dedup` instead.
-
-    Args:
-        user: User instance.
-        basegroup: BaseGroup instance.
-        subject_id: tuple (cid, oid) for compound IDs, or int for
-            single-int IDs (organization), or None when
-            subject_override=True.
-        subject_override: True for wildcard ("__all__" in Keto terms).
-
-    Returns:
-        The Group row (created or existing).
+    Backend for `grant_dispatch` when KETO_ENABLED=True, and one of the
+    two legs of `grant_shadow`.
     """
-    group = _ensure_group_and_membership(
-        user, basegroup, subject_id, subject_override)
-
-    # --- Keto mirror (unconditional insert; not idempotent on Keto side) ---
     obj = ALL if subject_override else encode_object(subject_id)
+    if dedup and keto_client.check(basegroup.subject, obj, basegroup.action, user.id):
+        return None
     _keto_write_tuples_safe([
         (basegroup.subject, obj, basegroup.action, user.id)
     ])
+    return None
 
+
+def grant_shadow(user, basegroup, subject_id=None, subject_override=False, dedup=False):
+    """Run grant_direct then grant_keto. Functionally equivalent to the
+    pre-Chunk-11.5 dual-write behavior.
+
+    No explicit comparison signal — writes either succeed on both backends
+    or `_keto_write_tuples_safe` logs a Keto-side failure; any resulting
+    drift is detected by reconcile (Chunk 11) at batch granularity.
+    Backend for `grant_dispatch` when SHADOW_MODE=True.
+
+    Returns the Group row from the direct leg (for backwards-compat with
+    the previous `grant_user_permission` return value).
+    """
+    group = grant_direct(user, basegroup, subject_id, subject_override)
+    grant_keto(user, basegroup, subject_id, subject_override, dedup=dedup)
     return group
 
 
-def grant_user_permission_dedup(
-    user, basegroup, subject_id=None, subject_override=False
-):
-    """Dedup-safe variant of `grant_user_permission` — checks Keto for an
-    existing tuple before insert.
+def grant_dispatch(user, basegroup, subject_id=None, subject_override=False, dedup=False):
+    """Flag-controlled dispatcher matching acl.check_dispatch's shape.
 
-    Why: Keto inserts are NOT idempotent (each insert generates a fresh
-    UUID `shard_id`, so the same logical tuple can be inserted as multiple
-    rows — see Chunk 6 finding). Script-style loops that may grant the
-    same (user, basegroup, subject_id) more than once would multiply
-    Keto tuples. This helper guards with a `keto_client.check()` first.
+    Routes to grant_keto / grant_shadow / grant_direct based on
+    acl.KETO_ENABLED + acl.SHADOW_MODE ini flags. Precedence:
+    KETO_ENABLED > SHADOW_MODE > default (direct).
 
-    Use sites:
-    - Script grant paths in `convert_five_tiers.py` and
-      `dictionary_dialeqt_converter.py` (replaced the legacy
-      `if user not in new_group.users: new_group.users.append(user)`
-      pattern).
-    - Anywhere else a dedup-safe grant is needed (over `grant_user_permission`'s
-      single-shot flavor).
-
-    Performance cost: one extra Keto `check` per call (~1-2ms localhost).
-    Negligible for scripts; for hot runtime grant paths,
-    `grant_user_permission` is preferred.
+    `dedup=True` is orthogonal to backend selection; applies only to
+    the Keto leg (SQL is already idempotent).
     """
-    group = _ensure_group_and_membership(
-        user, basegroup, subject_id, subject_override)
-
-    # --- Keto mirror with dedup ---
-    obj = ALL if subject_override else encode_object(subject_id)
-    if not keto_client.check(basegroup.subject, obj, basegroup.action, user.id):
-        _keto_write_tuples_safe([
-            (basegroup.subject, obj, basegroup.action, user.id)
-        ])
-
-    return group
+    from lingvodoc import acl
+    if acl.KETO_ENABLED:
+        return grant_keto(user, basegroup, subject_id, subject_override, dedup=dedup)
+    if acl.SHADOW_MODE:
+        return grant_shadow(user, basegroup, subject_id, subject_override, dedup=dedup)
+    return grant_direct(user, basegroup, subject_id, subject_override)
 
 
-def grant_user_permissions_bulk(entries):
-    """Bulk-insert variant for the one Chunk-6-surveyed raw-SQL caller in
-    `views/v2/sync.py:276`.
+# --- Bulk grant ---------------------------------------------------------
 
-    `entries`: iterable of (user_id, group_id) pairs matching the
-    current raw-SQL insert's shape.
 
-    Preserves bulk efficiency (single multi-row insert).
+def grant_bulk_direct(entries):
+    """SQL-side bulk grant: multi-row INSERT into user_to_group_association.
+
+    `entries`: iterable of (user_id, group_id) pairs.
     """
-    # --- SQL path (Chunk 8 body) ---
-
     entries = list(entries)
     rows = [{"user_id": uid, "group_id": gid} for (uid, gid) in entries]
     if rows:
         DBSession.execute(user_to_group_association.insert().values(rows))
 
-    # --- Keto mirror ---
+
+def grant_bulk_keto(entries):
+    """Keto-side bulk grant: translate (user_id, group_id) entries into
+    Keto tuple shapes via `_keto_tuples_for_bulk_entries`, write in a
+    single Keto RPC.
+
+    Note: translation requires a live Group/BaseGroup JOIN query to
+    resolve each group_id to (namespace, action, encoded_object).
+    Post-Chunk-12 (no Group table), the bulk-entry shape needs to
+    change to pass the translated tuples directly.
+    """
+    entries = list(entries)
     keto_tuples = _keto_tuples_for_bulk_entries(entries)
     if keto_tuples:
         _keto_write_tuples_safe(keto_tuples)
 
 
-def revoke_user_permission(
-    user, basegroup, subject_id=None, subject_override=False
-):
-    """Inverse of `grant_user_permission`. No-op if the grant doesn't
-    exist (idempotent).
-    """
-    # --- SQL path (Chunk 8 body) ---
+def grant_bulk_shadow(entries):
+    """Run grant_bulk_direct then grant_bulk_keto. No comparison signal
+    (same shape reasoning as grant_shadow)."""
+    entries = list(entries)
+    grant_bulk_direct(entries)
+    grant_bulk_keto(entries)
 
+
+def grant_bulk_dispatch(entries):
+    """Flag-controlled dispatcher for bulk grants."""
+    from lingvodoc import acl
+    if acl.KETO_ENABLED:
+        return grant_bulk_keto(entries)
+    if acl.SHADOW_MODE:
+        return grant_bulk_shadow(entries)
+    return grant_bulk_direct(entries)
+
+
+# --- Revoke -------------------------------------------------------------
+
+
+def revoke_direct(user, basegroup, subject_id=None, subject_override=False):
+    """SQL-side revoke: look up the Group row and remove user from
+    group.users. No-op if group or membership doesn't exist."""
     if subject_override:
         group = (
             DBSession.query(Group)
@@ -399,49 +420,437 @@ def revoke_user_permission(
     if group is not None and user in group.users:
         group.users.remove(user)
 
-    # --- Keto mirror ---
+
+def revoke_keto(user, basegroup, subject_id=None, subject_override=False):
+    """Keto-side revoke: delete the matching relation tuple. No-op if
+    the tuple doesn't exist (delete_tuple is idempotent on Keto side)."""
     obj = ALL if subject_override else encode_object(subject_id)
     _keto_delete_tuple_safe(basegroup.subject, obj, basegroup.action, user.id)
 
 
+def revoke_shadow(user, basegroup, subject_id=None, subject_override=False):
+    """Run revoke_direct then revoke_keto."""
+    revoke_direct(user, basegroup, subject_id, subject_override)
+    revoke_keto(user, basegroup, subject_id, subject_override)
+
+
+def revoke_dispatch(user, basegroup, subject_id=None, subject_override=False):
+    """Flag-controlled dispatcher for revokes."""
+    from lingvodoc import acl
+    if acl.KETO_ENABLED:
+        return revoke_keto(user, basegroup, subject_id, subject_override)
+    if acl.SHADOW_MODE:
+        return revoke_shadow(user, basegroup, subject_id, subject_override)
+    return revoke_direct(user, basegroup, subject_id, subject_override)
+
+
 # ---------------------------------------------------------------------
-# Org membership helpers (parallel to the group helpers)
+# Org membership — special case: organization#members relation
+# SQL side uses organization.users M2M directly (not via Group)
 # ---------------------------------------------------------------------
 
 
-def add_user_to_organization(user, organization):
-    """Add `user` to `organization.users`, idempotent.
-
-    Behavior matches the legacy direct-ORM pattern:
-        if user not in organization.users: organization.users.append(user)
-    """
-    # --- SQL path (Chunk 8 body) ---
-
+def add_user_to_organization_direct(user, organization):
+    """SQL-side org membership add: append user to organization.users,
+    idempotent."""
     if user not in organization.users:
         organization.users.append(user)
 
-    # --- Keto mirror ---
+
+def add_user_to_organization_keto(user, organization):
+    """Keto-side org membership add: write the organization#members tuple."""
     _keto_write_tuples_safe([
         ('organization', str(organization.id), 'members', user.id)
     ])
 
 
-def remove_user_from_organization(user, organization):
-    """Remove `user` from `organization.users`. No-op if not a member."""
-    # --- SQL path (Chunk 8 body) ---
+def add_user_to_organization_shadow(user, organization):
+    """Run both legs."""
+    add_user_to_organization_direct(user, organization)
+    add_user_to_organization_keto(user, organization)
 
+
+def add_user_to_organization_dispatch(user, organization):
+    """Flag-controlled dispatcher."""
+    from lingvodoc import acl
+    if acl.KETO_ENABLED:
+        return add_user_to_organization_keto(user, organization)
+    if acl.SHADOW_MODE:
+        return add_user_to_organization_shadow(user, organization)
+    return add_user_to_organization_direct(user, organization)
+
+
+def remove_user_from_organization_direct(user, organization):
+    """SQL-side org membership remove: no-op if not a member."""
     if user in organization.users:
         organization.users.remove(user)
 
-    # --- Keto mirror ---
+
+def remove_user_from_organization_keto(user, organization):
+    """Keto-side org membership remove."""
     _keto_delete_tuple_safe(
         'organization', str(organization.id), 'members', user.id)
 
 
+def remove_user_from_organization_shadow(user, organization):
+    """Run both legs."""
+    remove_user_from_organization_direct(user, organization)
+    remove_user_from_organization_keto(user, organization)
+
+
+def remove_user_from_organization_dispatch(user, organization):
+    """Flag-controlled dispatcher."""
+    from lingvodoc import acl
+    if acl.KETO_ENABLED:
+        return remove_user_from_organization_keto(user, organization)
+    if acl.SHADOW_MODE:
+        return remove_user_from_organization_shadow(user, organization)
+    return remove_user_from_organization_direct(user, organization)
+
+
 # ---------------------------------------------------------------------
-# Convenience for the Chunk 8 AddUserToBasegroup wrapper conversion
-# (kept thin per Chunk 8 plan; see plan.md "Reconsidered: ...")
+# Backwards-compat aliases — legacy names delegate to dispatch.
+# Callsites use these; they continue to work unchanged. Remove in
+# Chunk 12 cleanup if desired (cosmetic — no functional reason to keep
+# them as aliases post-cutover).
 # ---------------------------------------------------------------------
+
+
+def grant_user_permission(
+    user, basegroup, subject_id=None, subject_override=False
+):
+    """Alias: delegates to grant_dispatch(dedup=False).
+
+    Historical note: this was the canonical dual-write helper for
+    Chunks 8+9. Kept as an alias for the ~44 existing callsites to
+    avoid churn in the Chunk 11.5 refactor. Same semantics as before
+    when KETO_ENABLED=False and SHADOW_MODE=False (the pre-11.5
+    default). When flags flip, dispatch routing changes without
+    callsite edits.
+    """
+    return grant_dispatch(user, basegroup, subject_id, subject_override, dedup=False)
+
+
+def grant_user_permission_dedup(
+    user, basegroup, subject_id=None, subject_override=False
+):
+    """Alias: delegates to grant_dispatch(dedup=True)."""
+    return grant_dispatch(user, basegroup, subject_id, subject_override, dedup=True)
+
+
+def grant_user_permissions_bulk(entries):
+    """Alias: delegates to grant_bulk_dispatch."""
+    return grant_bulk_dispatch(entries)
+
+
+def revoke_user_permission(
+    user, basegroup, subject_id=None, subject_override=False
+):
+    """Alias: delegates to revoke_dispatch."""
+    return revoke_dispatch(user, basegroup, subject_id, subject_override)
+
+
+def add_user_to_organization(user, organization):
+    """Alias: delegates to add_user_to_organization_dispatch."""
+    return add_user_to_organization_dispatch(user, organization)
+
+
+def remove_user_from_organization(user, organization):
+    """Alias: delegates to remove_user_from_organization_dispatch."""
+    return remove_user_from_organization_dispatch(user, organization)
+
+
+# ---------------------------------------------------------------------
+# Enumeration-read dispatch — Chunk 11.5
+# Parallel to acl.check_* dispatch pattern, for "list permissions on X"
+# queries. Pre-11.5 these were Keto-only (Phase 4a migrated callers
+# directly to keto_client.list_*); adding _direct + dispatch/shadow
+# makes enumeration reads cutover-flippable + parity-checkable.
+#
+# Post-Chunk-12: _direct backends delete (SQL tables gone); dispatch
+# reduces to keto. Callers keep using list_*_dispatch; internal routing
+# simplifies.
+# ---------------------------------------------------------------------
+
+
+def list_permissions_on_object_direct(namespace, obj):
+    """ORM-based enumeration: return {user_id: [action, ...]} for all
+    grants on (namespace, obj).
+
+    `obj` is the encoded object string:
+    - `'__all__'` for wildcard (subject_override=True grants in the namespace);
+    - `'<cid>_<oid>'` for compound-ID namespaces;
+    - `'<oid>'` for single-int namespaces (organization).
+
+    Walks BaseGroup × Group × user_to_group_association. Matches
+    `keto_verify/object_list_parity.py:list_direct` shape.
+    """
+    query = (
+        DBSession.query(user_to_group_association.c.user_id, BaseGroup.action)
+        .join(Group, user_to_group_association.c.group_id == Group.id)
+        .join(BaseGroup, Group.base_group_id == BaseGroup.id)
+        .filter(BaseGroup.subject == namespace)
+    )
+    if obj == ALL:
+        query = query.filter(Group.subject_override == True)
+    elif '_' in str(obj):
+        cid_str, oid_str = str(obj).split('_', 1)
+        cid, oid = int(cid_str), int(oid_str)
+        query = query.filter(
+            Group.subject_override == False,
+            Group.subject_client_id == cid,
+            Group.subject_object_id == oid,
+        )
+    else:
+        oid = int(obj)
+        query = query.filter(
+            Group.subject_override == False,
+            Group.subject_client_id.is_(None),
+            Group.subject_object_id == oid,
+        )
+
+    result = {}
+    for user_id, action in query.all():
+        result.setdefault(user_id, []).append(action)
+    return result
+
+
+def list_permissions_on_object_keto(namespace, obj):
+    """Keto-side enumeration: delegate to keto_client.list_permissions_on_object."""
+    return keto_client.list_permissions_on_object(namespace, obj)
+
+
+def list_permissions_on_object_shadow(namespace, obj):
+    """Run both backends, compare results, log divergence. Returns the
+    direct-side answer (consistent with check_shadow's "direct wins"
+    convention during the dual-run era).
+
+    Unlike grant_shadow (which has no meaningful comparison signal),
+    enumeration shadow IS useful — it runs one SQL query + one Keto RPC
+    and compares the resulting {user_id: [actions]} maps, surfacing
+    per-object drift at read time.
+    """
+    direct = list_permissions_on_object_direct(namespace, obj)
+    try:
+        keto = list_permissions_on_object_keto(namespace, obj)
+    except Exception as exc:
+        log.warning(
+            "[keto-list-shadow] list_permissions_on_object_keto raised %s: "
+            "namespace=%s obj=%r — using direct answer (%d users)",
+            type(exc).__name__, namespace, obj, len(direct))
+        return direct
+
+    # Normalize for comparison: sort action lists.
+    d_norm = {uid: sorted(actions) for uid, actions in direct.items()}
+    k_norm = {uid: sorted(actions) for uid, actions in keto.items()}
+    if d_norm != k_norm:
+        log.warning(
+            "[keto-list-shadow] mismatch on namespace=%s obj=%r: "
+            "direct=%r keto=%r",
+            namespace, obj, d_norm, k_norm)
+    return direct
+
+
+def list_permissions_on_object_dispatch(namespace, obj):
+    """Flag-controlled dispatcher for per-object enumeration."""
+    from lingvodoc import acl
+    if acl.KETO_ENABLED:
+        return list_permissions_on_object_keto(namespace, obj)
+    if acl.SHADOW_MODE:
+        return list_permissions_on_object_shadow(namespace, obj)
+    return list_permissions_on_object_direct(namespace, obj)
+
+
+def list_permissions_of_user_direct(user_id):
+    """ORM-based enumeration: return {namespace: {object: [action, ...]}}
+    for all grants held by user_id.
+
+    Includes user_to_group_association grants + user_to_organization
+    membership (the latter as `{'organization': {'<org_id>': ['members']}}`).
+    Matches `keto_verify/user_list_parity.py:list_direct_for_user` shape.
+    """
+    from collections import defaultdict
+    from lingvodoc.models import user_to_organization_association
+
+    result = defaultdict(lambda: defaultdict(set))
+
+    # user_to_group_association grants
+    rows = (
+        DBSession.query(
+            BaseGroup.subject, BaseGroup.action,
+            Group.subject_client_id, Group.subject_object_id, Group.subject_override)
+        .join(Group, Group.base_group_id == BaseGroup.id)
+        .join(user_to_group_association,
+              user_to_group_association.c.group_id == Group.id)
+        .filter(user_to_group_association.c.user_id == user_id)
+        .all())
+    for subj, action, cid, oid, override in rows:
+        if override:
+            obj = ALL
+        elif cid is not None and oid is not None:
+            obj = f"{cid}_{oid}"
+        elif oid is not None:
+            obj = str(oid)
+        else:
+            continue
+        result[subj][obj].add(action)
+
+    # user_to_organization_association membership → organization#members
+    org_rows = (
+        DBSession.query(user_to_organization_association.c.organization_id)
+        .filter(user_to_organization_association.c.user_id == user_id)
+        .all())
+    for (org_id,) in org_rows:
+        result['organization'][str(org_id)].add('members')
+
+    return {
+        ns: {obj: sorted(actions) for obj, actions in objs.items()}
+        for ns, objs in result.items()
+    }
+
+
+def list_permissions_of_user_keto(user_id):
+    """Keto-side enumeration: delegate to keto_client.list_permissions_of_user."""
+    return keto_client.list_permissions_of_user(user_id)
+
+
+def list_permissions_of_user_shadow(user_id):
+    """Run both, compare {namespace: {obj: [action]}} maps, log divergence.
+    Returns the direct-side answer."""
+    direct = list_permissions_of_user_direct(user_id)
+    try:
+        keto = list_permissions_of_user_keto(user_id)
+    except Exception as exc:
+        log.warning(
+            "[keto-list-shadow] list_permissions_of_user_keto raised %s: "
+            "user_id=%s — using direct answer (%d namespaces)",
+            type(exc).__name__, user_id, len(direct))
+        return direct
+
+    d_norm = {
+        ns: {obj: sorted(actions) for obj, actions in objs.items()}
+        for ns, objs in direct.items()
+    }
+    k_norm = {
+        ns: {obj: sorted(actions) for obj, actions in objs.items()}
+        for ns, objs in keto.items()
+    }
+    if d_norm != k_norm:
+        log.warning(
+            "[keto-list-shadow] mismatch on user_id=%s: "
+            "direct=%r keto=%r",
+            user_id, d_norm, k_norm)
+    return direct
+
+
+def list_permissions_of_user_dispatch(user_id):
+    """Flag-controlled dispatcher for per-user enumeration."""
+    from lingvodoc import acl
+    if acl.KETO_ENABLED:
+        return list_permissions_of_user_keto(user_id)
+    if acl.SHADOW_MODE:
+        return list_permissions_of_user_shadow(user_id)
+    return list_permissions_of_user_direct(user_id)
+
+
+# ---------------------------------------------------------------------
+# Default-permissions-on-create helper — Chunk 11.5
+# Encapsulates the "grant default perspective/dictionary/etc roles on
+# object create" pattern that was previously scattered across
+# create_dbperspective, create_dbdictionary, create_dblanguage,
+# create_gists_with_atoms, gql_organization.mutate, etc.
+# ---------------------------------------------------------------------
+
+
+def grant_default_permissions(users, subject_id, defaults):
+    """Grant each (namespace, action) in `defaults` to each user in
+    `users` for the given `subject_id`. Routes per-call through
+    grant_dispatch with dedup=True.
+
+    Args:
+        users: iterable of User instances (deduped by caller if needed).
+        subject_id: tuple (cid, oid) or int for single-int, or None for
+            wildcard.
+        defaults: iterable of (namespace, action) tuples. Each pair must
+            correspond to a BaseGroup row; looked up via (subject, action).
+
+    For each (user, namespace, action) triple, looks up the BaseGroup
+    by (subject=namespace, action=action) and calls grant_dispatch with
+    dedup=True. Missing BaseGroups are logged + skipped (shouldn't
+    happen in seeded DBs).
+
+    Dedup rationale: in creation paths, the same (user, namespace, action,
+    subject_id) can legitimately be hit multiple times across namespaces
+    (e.g., a user is both creator AND owner AND in attached_users → 3
+    attempts for each default). Dedup keeps Keto tuples from multiplying.
+    """
+    # Batch the BaseGroup lookups — one query per (namespace, action) pair
+    # rather than N × M. In practice defaults has ~10 entries and users has
+    # ~2-5, so the overhead is small either way; batching is cleaner.
+    basegroups_by_pair = {}
+    for namespace, action in defaults:
+        bg = (
+            DBSession.query(BaseGroup)
+            .filter_by(subject=namespace, action=action)
+            .first()
+        )
+        if bg is None:
+            log.warning(
+                "[permissions] grant_default_permissions: no BaseGroup for "
+                "(%s, %s); skipping for subject_id=%r",
+                namespace, action, subject_id)
+            continue
+        basegroups_by_pair[(namespace, action)] = bg
+
+    for user in users:
+        for (namespace, action), bg in basegroups_by_pair.items():
+            grant_dispatch(user, bg, subject_id=subject_id, dedup=True)
+
+
+# ---------------------------------------------------------------------
+# Declarative defaults — which (namespace, action) pairs are auto-granted
+# to creators + attached users of each resource type.
+#
+# Sources (derived from the current lingvodoc_template state, matches
+# `SELECT subject, action FROM basegroup WHERE <flag>=true`):
+# - PERSPECTIVE_DEFAULTS: BaseGroup.perspective_default = True
+# - DICTIONARY_DEFAULTS:  BaseGroup.dictionary_default  = True
+#
+# Hard-coded rather than DB-queried to remove the BaseGroup lookup
+# from the hot path + make the Chunk 12 drop surgical (no more
+# BaseGroup table → no more .filter_by(perspective_default=True)).
+# Regenerate with:
+#     psql -d lingvodoc -tAc "
+#       SELECT subject || ',' || action FROM basegroup
+#       WHERE perspective_default = true
+#       ORDER BY subject, action;"
+# ---------------------------------------------------------------------
+
+PERSPECTIVE_DEFAULTS = (
+    ('approve_entities', 'create'),
+    ('approve_entities', 'delete'),
+    ('approve_entities', 'view'),
+    ('lexical_entries_and_entities', 'create'),
+    ('lexical_entries_and_entities', 'delete'),
+    ('lexical_entries_and_entities', 'view'),
+    ('perspective', 'delete'),
+    ('perspective', 'edit'),
+    ('perspective_role', 'create'),
+    ('perspective_role', 'delete'),
+    ('perspective_role', 'view'),
+    ('perspective_status', 'edit'),
+)
+
+DICTIONARY_DEFAULTS = (
+    ('dictionary', 'delete'),
+    ('dictionary', 'edit'),
+    ('dictionary_role', 'create'),
+    ('dictionary_role', 'delete'),
+    ('dictionary_role', 'view'),
+    ('dictionary_status', 'edit'),
+    ('merge', 'create'),
+    ('perspective', 'create'),
+)
 
 
 def grant_user_permission_wildcard(user_id, subject, action):
@@ -449,7 +858,7 @@ def grant_user_permission_wildcard(user_id, subject, action):
 
     Used by the Chunk-8 thin-wrapper conversion of `AddUserToBasegroup`
     GraphQL mutation. Looks up the basegroup by (subject, action) and
-    delegates to `grant_user_permission(..., subject_override=True)`.
+    delegates to grant_dispatch(..., subject_override=True).
 
     Raises NoResultFound if no basegroup matches.
     """
@@ -459,4 +868,4 @@ def grant_user_permission_wildcard(user_id, subject, action):
         .filter_by(subject=subject, action=action)
         .one()
     )
-    grant_user_permission(user, basegroup, subject_override=True)
+    grant_dispatch(user, basegroup, subject_override=True)

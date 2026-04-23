@@ -192,23 +192,18 @@ def create_perspective(id = (None, None),
     attached_users = get_attached_users(parent.parent_id)
 
     if not object_id or add_group:
-        for base in DBSession.query(BaseGroup).filter_by(perspective_default=True):
-            new_group = Group(parent=base,
-                              subject_object_id=dbperspective.object_id,
-                              subject_client_id=dbperspective.client_id)
-            DBSession.add(new_group)
-            DBSession.flush()
-
-            # Dual-write each (user, new_group) membership via the helper so
-            # Keto mirrors the grant. Previously this site did a direct
-            # `new_group.users = uniq_list(...)` assignment, which writes
-            # only to the SQL side and was invisible to the Chunk 8
-            # refactor (autoflush-emitted INSERTs don't point back to this
-            # line in poison_log's deepest-frame attribution). Surfaced by
-            # the Chunk 11 shadow-window iterative as `direct=True
-            # keto=False` mismatches on test-created perspectives.
-            for u in uniq_list(attached_users + [user, owner]):
-                add_user_to_group(u, new_group)
+        # Chunk 11.5: encapsulated default-permissions-on-create. The
+        # helper looks up BaseGroups by (namespace, action), dual-writes
+        # via grant_dispatch(dedup=True) per (user, basegroup, subject_id).
+        # Post-Chunk-12 the helper's BaseGroup lookup disappears;
+        # callsite doesn't change.
+        from lingvodoc.permissions import (
+            grant_default_permissions, PERSPECTIVE_DEFAULTS)
+        grant_default_permissions(
+            users=uniq_list(attached_users + [user, owner]),
+            subject_id=(dbperspective.client_id, dbperspective.object_id),
+            defaults=PERSPECTIVE_DEFAULTS,
+        )
     return dbperspective
 
 def create_dbdictionary(id=None,
@@ -251,18 +246,14 @@ def create_dbdictionary(id=None,
     attached_users = get_attached_users(parent_id)
 
     if not object_id or add_group:
-        for base in DBSession.query(BaseGroup).filter_by(dictionary_default=True):
-            new_group = Group(parent=base,
-                              subject_object_id=dbdictionary_obj.object_id,
-                              subject_client_id=dbdictionary_obj.client_id)
-            DBSession.add(new_group)
-            DBSession.flush()
-
-            # Dual-write via `add_user_to_group` — see sibling
-            # `create_dbperspective` for the full comment. Same Chunk 8
-            # refactor miss, same fix.
-            for u in uniq_list(attached_users + [user]):
-                add_user_to_group(u, new_group)
+        # Chunk 11.5: see create_dbperspective for the full commentary.
+        from lingvodoc.permissions import (
+            grant_default_permissions, DICTIONARY_DEFAULTS)
+        grant_default_permissions(
+            users=uniq_list(attached_users + [user]),
+            subject_id=(dbdictionary_obj.client_id, dbdictionary_obj.object_id),
+            defaults=DICTIONARY_DEFAULTS,
+        )
     return dbdictionary_obj
 
 def create_dictionary_persp_to_field(id=None,
