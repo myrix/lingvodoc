@@ -34,25 +34,40 @@ log = logging.getLogger(__name__)
 
 
 # Module-level configuration flags, set from ini via configure().
-# SHADOW_MODE: when True, check_dispatch() routes through check_shadow()
-# (run check_direct + check_keto in parallel, log mismatches, return
-# check_direct's answer). Default False — shadow mode is opt-in via the
-# [keto] shadow_mode = true ini setting during the Chunk 11 window.
+#
+# KETO_ENABLED: when True, check_dispatch() routes through check_keto()
+#   directly. This is the post-Chunk-10-cutover production answer.
+# SHADOW_MODE: when True (and KETO_ENABLED False), check_dispatch() routes
+#   through check_shadow() — runs check_direct + check_keto in parallel,
+#   logs mismatches, returns check_direct's answer. Pre-Chunk-10 diagnostic.
+# Default both False → check_direct (legacy, pre-Keto behavior).
+#
+# Precedence: KETO_ENABLED > SHADOW_MODE > default. The flags represent
+# successive states of the same migration (off → shadow-validate → cut-over),
+# not parallel modes; if both are accidentally set, KETO_ENABLED (the
+# production switch) wins. To roll back from cutover, flip KETO_ENABLED
+# back to false; SHADOW_MODE can re-engage shadow comparison if desired
+# for diagnosis.
+KETO_ENABLED = False
 SHADOW_MODE = False
 
 
-def configure(shadow_mode=None):
+def configure(shadow_mode=None, enabled=None):
     """Apply ini-derived ACL configuration.
 
     Called from lingvodoc/__init__.py when reading the [keto] section.
     String values from ini get coerced to bools (case-insensitive
     'true'/'false'/'1'/'0'/'yes'/'no'/'on'/'off').
     """
-    global SHADOW_MODE
+    global SHADOW_MODE, KETO_ENABLED
     if shadow_mode is not None:
         if isinstance(shadow_mode, str):
             shadow_mode = shadow_mode.strip().lower() in ('true', '1', 'yes', 'on')
         SHADOW_MODE = bool(shadow_mode)
+    if enabled is not None:
+        if isinstance(enabled, str):
+            enabled = enabled.strip().lower() in ('true', '1', 'yes', 'on')
+        KETO_ENABLED = bool(enabled)
 
 
 def check_dispatch(client_id, request, action, subject, subject_id):
@@ -62,13 +77,16 @@ def check_dispatch(client_id, request, action, subject, subject_id):
     wrapper + merge.py create/delete on lexical_entries_and_entities).
     Picks the right backend based on configure()-set flags:
 
-    - Chunk 11 (current): SHADOW_MODE → check_shadow, else check_direct.
-    - Chunk 10 (future): will add KETO_ENABLED → check_keto branch.
+    - KETO_ENABLED  → check_keto    (Chunk 10 cutover; production answer)
+    - SHADOW_MODE   → check_shadow  (Chunk 11 pre-cutover validation)
+    - default       → check_direct  (legacy, pre-Keto baseline)
 
     Keeping check_direct/check_keto/check_shadow as pure functions makes
     them independently testable; this dispatcher is the only place that
     consults runtime config.
     """
+    if KETO_ENABLED:
+        return check_keto(client_id, request, action, subject, subject_id)
     if SHADOW_MODE:
         return check_shadow(client_id, request, action, subject, subject_id)
     return check_direct(client_id, request, action, subject, subject_id)

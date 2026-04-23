@@ -931,15 +931,18 @@ def main(global_config, **settings):
 
     # Keto permission-service endpoints (optional — falls back to localhost
     # defaults baked into lingvodoc.keto_client if the section is absent).
-    # The [keto] section also carries acl-level flags (shadow_mode); split
-    # them off before passing endpoint-only kwargs to keto_client.configure().
+    # The [keto] section also carries acl-level flags (shadow_mode, enabled);
+    # split them off before passing endpoint-only kwargs to keto_client.
     if parser.has_section('keto'):
         from lingvodoc import acl, keto_client
         keto_section = dict(parser.items('keto'))
-        shadow_mode = keto_section.pop('shadow_mode', None)
+        acl_kwargs = {}
+        for key in ('shadow_mode', 'enabled'):
+            if key in keto_section:
+                acl_kwargs[key] = keto_section.pop(key)
         keto_client.configure(**keto_section)
-        if shadow_mode is not None:
-            acl.configure(shadow_mode=shadow_mode)
+        if acl_kwargs:
+            acl.configure(**acl_kwargs)
 
     # Getting SMTP account settings.
 
