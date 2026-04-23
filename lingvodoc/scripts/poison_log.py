@@ -38,6 +38,18 @@ Analyzer: see lingvodoc/scripts/analyze_legacy_access_log.py for
 processing the captured log entries (dedupe by caller frame; diff
 against the Chunk 7.9 grep catalog; emit new-caller list for review).
 
+LOG ROTATION CAVEAT: poison_log entries can be voluminous (multi-line
+stack traces per access). With pyramid's default filelog handler
+(16 MB × 8 backups = 144 MB cap), a long test-suite run will rotate
+out early entries. Two mitigations:
+1. For analysis, prefer reading the pserve's stdout-redirect file
+   (e.g. the `> /tmp/...-pserve.log` from how pserve was launched);
+   that's the console-handler output, no rotation.
+2. For longer-term runs, bump the filelog handler's args in
+   development.ini to e.g. (path, 'a', 67108864, 32) = 64 MB × 32 = 2 GB.
+   See reference/parallel_stack_isolation.md for the same guidance
+   applied to other long-running test scenarios.
+
 See plans/2026_04_14_keto_permissions/plan.md Chunk 9.5 + rationale.md
 "Chunk 9.5 — non-destructive logging vs destructive poisoning" for the
 full design + decision rationale.

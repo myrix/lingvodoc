@@ -1,10 +1,17 @@
 """Chunk 9.5 — analyze the [keto-9.5] log entries from a poison_log run.
 
-Reads pyramid.log (or any log file passed as positional arg), extracts
-the [keto-9.5] entries, dedupes by caller frame (top non-framework
-stack frame: file:line), and diffs against the Chunk 7.9 catalog of
-already-known legacy-table reader sites. Output: list of NEW caller
-sites that 7.9's static grep didn't catch — the actual 9.5 signal.
+Reads a log file (any source containing [keto-9.5] entries), extracts
+them, dedupes by caller frame (deepest non-framework stack frame:
+file:line), and diffs against the Chunk 7.9 catalog of already-known
+legacy-table reader sites. Output: list of NEW caller sites that 7.9's
+static grep didn't catch — the actual 9.5 signal.
+
+PREFERRED LOG SOURCE: the pserve's stdout-redirect file (e.g. the
+`> /tmp/exp-pserve-3.log` from how pserve was launched). Pyramid's
+default filelog handler rotates aggressively (16MB × 8 backups = 144MB
+cap) and may roll off early entries during a long test run; the
+stdout/console-handler output doesn't rotate, so it's the safer
+ground-truth. See poison_log.py docstring "LOG ROTATION CAVEAT".
 
 Usage:
     python -m lingvodoc.scripts.analyze_legacy_access_log \\
