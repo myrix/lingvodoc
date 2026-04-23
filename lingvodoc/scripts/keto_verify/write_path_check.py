@@ -49,6 +49,7 @@ def main():
     from lingvodoc.permissions import (
         add_user_to_organization,
         grant_user_permission,
+        grant_user_permissions_bulk,
         remove_user_from_organization,
         revoke_user_permission,
     )
@@ -175,6 +176,83 @@ def main():
             keto_result = keto_client.check('organization', str(org.id), 'members', user.id)
             assert_(not keto_result,
                     'remove_user_from_organization: Keto members check False')
+
+    # ---- Test 5: grant_user_permissions_bulk → SQL bulk-insert + Keto mirror ----
+    # The bulk variant is called from views/v2/sync.py:285 (the one
+    # Chunk-6-surveyed raw-SQL caller, refactored to a helper in Chunk 8).
+    # Test exercises the same SQL bulk-insert path + the _keto_tuples_for_bulk_entries
+    # mirror to confirm Chunk 9 write-through is wired correctly for the bulk shape.
+    log.info('[keto-verify-G] Test 5: grant_user_permissions_bulk on synthetic group')
+
+    # Need a fresh Group row to insert into (one not already linked to user 1).
+    # Easiest: create an ephemeral basegroup-rooted Group on a different
+    # synthetic dictionary subject. Reuse target_dict but a different basegroup
+    # to avoid colliding with Test 1/2's Group row.
+    bulk_basegroup = (
+        DBSession.query(BaseGroup)
+        .filter_by(subject='dictionary', action='delete')
+        .first())
+    if bulk_basegroup is None:
+        log.warning('[keto-verify-G] no dictionary/delete basegroup; skipping bulk test')
+    else:
+        # Find or create a Group row for (bulk_basegroup, target_dict) — bulk_insert
+        # operates on (user_id, group_id) pairs so the Group must exist already.
+        bulk_group = (
+            DBSession.query(Group)
+            .filter_by(base_group_id=bulk_basegroup.id,
+                       subject_client_id=synth_cid, subject_object_id=synth_oid)
+            .first())
+        if bulk_group is None:
+            # Create one directly (bypass grant helpers — we want to test
+            # the bulk path with a pre-existing Group). Use grant_user_permission
+            # to set up the Group, then delete the user_to_group_association
+            # row we just created so we can re-insert via the bulk path.
+            grant_user_permission(user, bulk_basegroup, subject_id=(synth_cid, synth_oid))
+            DBSession.flush()
+            bulk_group = (
+                DBSession.query(Group)
+                .filter_by(base_group_id=bulk_basegroup.id,
+                           subject_client_id=synth_cid, subject_object_id=synth_oid)
+                .first())
+            # Remove only the SQL association + Keto tuple, keep the Group row
+            DBSession.execute(user_to_group_association.delete().where(
+                (user_to_group_association.c.user_id == user.id) &
+                (user_to_group_association.c.group_id == bulk_group.id)))
+            keto_client.delete_tuple(bulk_basegroup.subject,
+                                     f'{synth_cid}_{synth_oid}',
+                                     bulk_basegroup.action, user.id)
+            DBSession.flush()
+
+        # Now exercise the bulk path: insert (user.id, bulk_group.id) via bulk helper.
+        grant_user_permissions_bulk([(user.id, bulk_group.id)])
+        DBSession.flush()
+
+        # Verify SQL: row in user_to_group_association
+        sql_count = DBSession.execute(
+            user_to_group_association.select().where(
+                (user_to_group_association.c.user_id == user.id) &
+                (user_to_group_association.c.group_id == bulk_group.id))
+        ).rowcount
+        assert_(sql_count == 1,
+                'grant_user_permissions_bulk: SQL row inserted',
+                f'rowcount={sql_count}')
+
+        # Verify Keto: tuple mirrored
+        keto_result = keto_client.check(bulk_basegroup.subject,
+                                        f'{synth_cid}_{synth_oid}',
+                                        bulk_basegroup.action, user.id)
+        assert_(keto_result, 'grant_user_permissions_bulk: Keto check returns True')
+
+        # Cleanup: delete SQL row + Keto tuple (don't leave bulk-test residue)
+        DBSession.execute(user_to_group_association.delete().where(
+            (user_to_group_association.c.user_id == user.id) &
+            (user_to_group_association.c.group_id == bulk_group.id)))
+        try:
+            keto_client.delete_tuple(bulk_basegroup.subject,
+                                     f'{synth_cid}_{synth_oid}',
+                                     bulk_basegroup.action, user.id)
+        except Exception:
+            pass
 
     # ---- Rollback all state changes ----
     # Also explicitly clean up the synthetic Keto tuple in case SQL rollback
