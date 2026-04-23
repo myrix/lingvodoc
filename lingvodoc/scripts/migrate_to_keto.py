@@ -42,7 +42,10 @@ import pyramid.paster as paster
 from sqlalchemy import literal
 
 # Project imports (after bootstrap so keto_client's .ini-based configure
-# hook has run).
+# hook has run). Exception: ALL is a module constant (the wildcard sentinel
+# string), no side-effects on import — pulled up so encode_object below
+# can use it instead of duplicating the literal '__all__'.
+from lingvodoc.keto_client import ALL
 
 # These target namespaces have tuples migrated from SQL.
 # `User` namespace itself never appears as the Keto "namespace" field —
@@ -75,7 +78,7 @@ def encode_object(subject_client_id, subject_object_id, subject_override):
     silent skip).
     """
     if subject_override:
-        return '__all__'
+        return ALL
     if subject_client_id is not None and subject_object_id is not None:
         return f'{subject_client_id}_{subject_object_id}'
     if subject_client_id is None and subject_object_id is not None:
