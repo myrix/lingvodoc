@@ -203,3 +203,122 @@ def delete_tuples_by_namespace(namespace: str) -> None:
     --reset to wipe target namespaces before re-population. Destructive."""
     _init()
     _rel_api.delete_relationships(namespace=namespace)
+
+
+# ---- Enumeration-read helpers (Chunk 9.3 Step 2) ----
+#
+# Replace legacy ORM walks like `for user in group.users` /
+# `for group in user.groups` / `for org in group.organizations` with
+# Keto-backed reads via these helpers. Pre-Chunk-12 the legacy path
+# still works (writers dual-mirror via Chunk 9 write-through); these
+# helpers are the alternative read path that survives Chunk 12's table
+# drop. Same paginated underlying API as procedures C / D in keto_verify.
+#
+# Subject parsing: Keto subject_id is "User:<id>" where <id> is the int
+# user.id. Helpers strip the "User:" prefix on read; callers receive
+# native ints.
+
+
+def _parse_subject_user_id(subject_id: str) -> int | None:
+    """Parse 'User:<id>' → int. Returns None for non-User subjects
+    (e.g., subject sets, organization-as-subject; not currently used
+    but defensive)."""
+    if not subject_id or not subject_id.startswith('User:'):
+        return None
+    try:
+        return int(subject_id[5:])
+    except ValueError:
+        return None
+
+
+def list_permissions_on_object(namespace: str, obj: str) -> dict[int, list[str]]:
+    """Return {user_id: [relations, ...]} for all tuples on this object.
+
+    Page-walks all matching tuples in the namespace. Used by role-listing
+    sites (resolve_roles family, REST view_dictionary_roles, etc.) to
+    enumerate "who has what permissions on this dictionary/perspective".
+
+    Includes wildcard tuples too (object='__all__' matches every object
+    in the namespace) — pass `obj='__all__'` to enumerate just wildcards;
+    pass a specific object to enumerate per-object grants. Per-object
+    enumeration does NOT include wildcards by design (matches legacy
+    `group.users` behavior which walks subject-specific Group rows only).
+    Callers needing both should make two calls and merge.
+    """
+    _init()
+    result: dict[int, list[str]] = {}
+    page_token = ''
+    while True:
+        resp = _rel_api_read.get_relationships(
+            namespace=namespace, object=str(obj),
+            page_size=500, page_token=page_token)
+        for t in (resp.relation_tuples or []):
+            uid = _parse_subject_user_id(t.subject_id)
+            if uid is None:
+                continue
+            result.setdefault(uid, []).append(t.relation)
+        page_token = resp.next_page_token or ''
+        if not page_token:
+            break
+    return result
+
+
+def list_permissions_of_user(user_id: int) -> dict[str, dict[str, list[str]]]:
+    """Return {namespace: {object: [relations, ...]}} for all tuples with
+    subject_id=User:<user_id>.
+
+    Used by all-permissions-of-user sites (e.g., user-profile permission
+    listing, the schema/query.py:2238 'TODO: LOOK AT ME this is really
+    bad' site). Includes wildcard grants the user holds.
+    """
+    _init()
+    result: dict[str, dict[str, list[str]]] = {}
+    page_token = ''
+    while True:
+        resp = _rel_api_read.get_relationships(
+            subject_id=f'User:{user_id}',
+            page_size=500, page_token=page_token)
+        for t in (resp.relation_tuples or []):
+            ns_dict = result.setdefault(t.namespace, {})
+            ns_dict.setdefault(t.object, []).append(t.relation)
+        page_token = resp.next_page_token or ''
+        if not page_token:
+            break
+    return result
+
+
+def copy_all_relations(
+    src_namespace: str, src_object: str,
+    dst_namespace: str, dst_object: str,
+) -> int:
+    """Merge-flow helper: list all tuples on (src_namespace, src_object)
+    and create identical tuples on (dst_namespace, dst_object), preserving
+    relation + subject. Returns count of tuples copied.
+
+    Used by views/v2/merge.py role-copy paths. Single read pass + single
+    batched insert (round-trip-efficient). If src has no tuples, no-op.
+    """
+    _init()
+    # Read all source tuples
+    patches = []
+    page_token = ''
+    while True:
+        resp = _rel_api_read.get_relationships(
+            namespace=src_namespace, object=str(src_object),
+            page_size=500, page_token=page_token)
+        for t in (resp.relation_tuples or []):
+            patches.append(RelationshipPatch(
+                action='insert',
+                relation_tuple=Relationship(
+                    namespace=dst_namespace,
+                    object=str(dst_object),
+                    relation=t.relation,
+                    subject_id=t.subject_id,
+                ),
+            ))
+        page_token = resp.next_page_token or ''
+        if not page_token:
+            break
+    if patches:
+        _rel_api.patch_relationships(relationship_patch=patches)
+    return len(patches)
