@@ -633,16 +633,49 @@ def get_user_info(request):  # tested
 
     if request.params.get('roles'):
 
+        # Chunk 9.3 Step 4: enumerate user's permissions via Keto. Build a
+        # (namespace, action) → BaseGroup map for name lookup; decode each
+        # Keto object string back into the subject_client_id / subject_object_id
+        # / subject_override shape the wire format expects.
+        from lingvodoc import keto_client
+        from lingvodoc.models import BaseGroup as _BaseGroup
+        rel_to_base = {
+            (b.subject, b.action): b
+            for b in DBSession.query(_BaseGroup).all()}
+
         roles = list()
-        for group in user.groups:
-            role = dict()
-            role['name'] = group.parent.name
-            role['subject_override'] = group.subject_override
-            if group.subject_client_id:
-                role['subject_client_id'] = group.subject_client_id
-            if group.subject_object_id:
-                role['subject_object_id'] = group.subject_object_id
-            roles.append(role)
+        ns_obj_relations = keto_client.list_permissions_of_user(user.id)
+        for namespace, obj_relations in ns_obj_relations.items():
+            for obj, relations in obj_relations.items():
+                # Decode object string into legacy wire fields.
+                subject_override = (obj == keto_client.ALL)
+                subject_client_id = None
+                subject_object_id = None
+                if not subject_override:
+                    if '_' in obj:
+                        cid_s, oid_s = obj.split('_', 1)
+                        try:
+                            subject_client_id = int(cid_s)
+                            subject_object_id = int(oid_s)
+                        except ValueError:
+                            continue
+                    else:
+                        try:
+                            subject_object_id = int(obj)
+                        except ValueError:
+                            continue
+                for relation in relations:
+                    base = rel_to_base.get((namespace, relation))
+                    if base is None:
+                        continue
+                    role = dict()
+                    role['name'] = base.name
+                    role['subject_override'] = subject_override
+                    if subject_client_id:
+                        role['subject_client_id'] = subject_client_id
+                    if subject_object_id:
+                        role['subject_object_id'] = subject_object_id
+                    roles.append(role)
         response['roles'] = roles
 
     request.response.status = HTTPOk.code

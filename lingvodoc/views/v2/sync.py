@@ -496,12 +496,31 @@ def diff_desk(request):
     upload_groups = make_request(path, cookies, 'post', groups)
     upload_groups = upload_groups.json()
 
+    # Chunk 9.3 Step 4: enumeration source migrated to Keto.
+    # Per-Group user list comes from list_permissions_on_object filtered
+    # to this Group's relation (BaseGroup.action).
+    from lingvodoc import keto_client
     for entry in upload_groups:
         group = DBSession.query(Group).filter_by(id=entry).first()
         if group and group.subject_client_id and (get_user_by_client_id(group.subject_client_id).id == user.id or user.id == 1):
             path = central_server + 'group'
             gr_req = row2dict(group)
-            gr_req['users']=[cur_user.id for cur_user in group.users]
+            base = group.parent
+            if group.subject_override:
+                obj = keto_client.ALL
+            elif group.subject_client_id is not None and group.subject_object_id is not None:
+                obj = f"{group.subject_client_id}_{group.subject_object_id}"
+            elif group.subject_object_id is not None:
+                obj = str(group.subject_object_id)
+            else:
+                obj = None
+            if obj is not None:
+                user_relations = keto_client.list_permissions_on_object(base.subject, obj)
+                gr_req['users'] = [
+                    uid for uid, rels in user_relations.items()
+                    if base.action in rels]
+            else:
+                gr_req['users'] = []
             status = make_request(path, cookies, 'post', gr_req)
             if status.status_code != 200:
                 request.response.status = HTTPInternalServerError.code

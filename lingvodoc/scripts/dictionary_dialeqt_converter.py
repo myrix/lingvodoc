@@ -19,7 +19,9 @@ from sqlalchemy import create_engine
 from sqlalchemy import and_
 from sqlalchemy.orm.exc import NoResultFound
 from sqlalchemy.orm.attributes import flag_modified
+from lingvodoc import acl
 from lingvodoc.cache.caching import TaskStatus
+from lingvodoc.permissions import grant_user_permission_dedup
 from lingvodoc.utils.creation import update_metadata
 from lingvodoc.models import (
     Client,
@@ -136,12 +138,13 @@ def create_group_entity(request, client, user):  # tested
                     tag_entity = Entity(client_id=client.id,
                                         field=field, content=tag, parent=lex)
 
-                    group = DBSession.query(Group).join(BaseGroup).filter(
-                        BaseGroup.subject == 'lexical_entries_and_entities',
-                        Group.subject_client_id == tag_entity.parent.parent.client_id,
-                        Group.subject_object_id == tag_entity.parent.parent.object_id,
-                        BaseGroup.action == 'create').one()
-                    if user in group.users:
+                    # Chunk 9.3 Step 4: predicate-check via the user-form
+                    # acl overload (no Pyramid request available in script
+                    # context). Same dispatch semantics as acl.check_dispatch.
+                    if acl.check_dispatch_for_user(
+                            user, 'create', 'lexical_entries_and_entities',
+                            (tag_entity.parent.parent.client_id,
+                             tag_entity.parent.parent.object_id)):
                         tag_entity.publishingentity.accepted = True
 
 
@@ -752,12 +755,14 @@ def convert_db_new(
 
             dictionary_client_id = dictionary.client_id
             dictionary_object_id = dictionary.object_id
+            # Chunk 9.3 Step 4: replace direct Group construction +
+            # `users = uniq_list(...)` with the dedup-safe Keto-mirroring
+            # grant helper. Iterates the union of attached_users + [user]
+            # (legacy uniq_list semantics — dedup preserved by the helper).
+            dict_subject_id = (dictionary.client_id, dictionary.object_id)
             for base in DBSession.query(BaseGroup).filter_by(dictionary_default=True):
-                new_group = Group(parent=base,
-                                  subject_object_id=dictionary.object_id,
-                                  subject_client_id=dictionary.client_id)
-                new_group.users = uniq_list(new_group.users + attached_users + [user])
-                DBSession.add(new_group)
+                for u in uniq_list(attached_users + [user]):
+                    grant_user_permission_dedup(u, base, subject_id=dict_subject_id)
                 DBSession.flush()
         perspective_metadata = {"authors": []}
         authors = sqconn.cursor()
@@ -840,12 +845,11 @@ def convert_db_new(
             DBSession.add(first_perspective)
             owner_client = DBSession.query(Client).filter_by(id=parent.client_id).first()
             owner = owner_client.user
+            # Chunk 9.3 Step 4: see comment on dict_subject_id grants above.
+            persp_subject_id = (first_perspective.client_id, first_perspective.object_id)
             for base in DBSession.query(BaseGroup).filter_by(perspective_default=True):
-                new_group = Group(parent=base,
-                                  subject_object_id=first_perspective.object_id,
-                                  subject_client_id=first_perspective.client_id)
-                new_group.users = uniq_list(new_group.users + attached_users + [user, owner])
-                DBSession.add(new_group)
+                for u in uniq_list(attached_users + [user, owner]):
+                    grant_user_permission_dedup(u, base, subject_id=persp_subject_id)
                 DBSession.flush()
             first_perspective_client_id = first_perspective.client_id
             first_perspective_object_id = first_perspective.object_id
@@ -870,12 +874,11 @@ def convert_db_new(
             DBSession.add(second_perspective)
             owner_client = DBSession.query(Client).filter_by(id=parent.client_id).first()
             owner = owner_client.user
+            # Chunk 9.3 Step 4: see comment on dict_subject_id grants above.
+            persp_subject_id = (second_perspective.client_id, second_perspective.object_id)
             for base in DBSession.query(BaseGroup).filter_by(perspective_default=True):
-                new_group = Group(parent=base,
-                                  subject_object_id=second_perspective.object_id,
-                                  subject_client_id=second_perspective.client_id)
-                new_group.users = uniq_list(new_group.users + attached_users + [user, owner])
-                DBSession.add(new_group)
+                for u in uniq_list(attached_users + [user, owner]):
+                    grant_user_permission_dedup(u, base, subject_id=persp_subject_id)
             second_perspective_client_id = second_perspective.client_id
             second_perspective_object_id = second_perspective.object_id
         else:

@@ -92,6 +92,25 @@ def check_dispatch(client_id, request, action, subject, subject_id):
     return check_direct(client_id, request, action, subject, subject_id)
 
 
+def check_dispatch_for_user(user, action, subject, subject_id):
+    """User-form overload of check_dispatch — for callers that already
+    have a User instance and no Pyramid request (scripts, ad-hoc tools).
+
+    Skips the (client_id, request) → user resolution + anonymous-user
+    handling (anonymous makes no sense when you already have a user).
+    All other semantics are identical to check_dispatch: same dispatch
+    flag precedence, same backends, same return shape.
+
+    See _for_user variants of check_direct / check_keto / check_shadow
+    for per-backend details.
+    """
+    if KETO_ENABLED:
+        return check_keto_for_user(user, action, subject, subject_id)
+    if SHADOW_MODE:
+        return check_shadow_for_user(user, action, subject, subject_id)
+    return check_direct_for_user(user, action, subject, subject_id)
+
+
 def get_effective_client_id(client_id, request):
     """
     Returns client id to be used for permission checking.
@@ -279,6 +298,20 @@ def check_direct(client_id, request, action, subject, subject_id):
             (perspective.state == 'Published' or perspective.state == 'Limited access') and
             (action == 'view' or action == 'preview'))
 
+    return check_direct_for_user(user, action, subject, subject_id)
+
+
+def check_direct_for_user(user, action, subject, subject_id):
+    """User-form overload of check_direct — same semantics from the user
+    onwards. Use when caller already has a User instance and no Pyramid
+    request (scripts, ad-hoc tools).
+
+    Skips: get_effective_client_id resolution + anonymous-user perspective-state
+    bypass (no anonymous-user case applies when you have a user).
+
+    Includes: approve_entities perspective-state bypass + deactivated-user
+    deny gate + main grant lookup (same as check_direct's user-side body).
+    """
     # Subject is specified by a client_id/object_id pair.
 
     if isinstance(subject_id, (list, tuple)):
@@ -477,8 +510,6 @@ def check_keto(client_id, request, action, subject, subject_id):
     BatchCheck of (specific-object, __all__-wildcard) per Chunk 1.
     """
 
-    from lingvodoc import keto_client
-
     client_id = get_effective_client_id(client_id, request)
 
     try:
@@ -501,6 +532,22 @@ def check_keto(client_id, request, action, subject, subject_id):
         return (perspective and
             (perspective.state == 'Published' or perspective.state == 'Limited access') and
             (action == 'view' or action == 'preview'))
+
+    return check_keto_for_user(user, action, subject, subject_id)
+
+
+def check_keto_for_user(user, action, subject, subject_id):
+    """User-form overload of check_keto — same semantics from the user
+    onwards. Use when caller already has a User instance and no Pyramid
+    request (scripts, ad-hoc tools).
+
+    Skips: get_effective_client_id + anonymous-user handling (anonymous
+    makes no sense when you have a user).
+
+    Includes: approve_entities bypass + deactivated-user gate + Keto
+    BatchCheck of (specific-object, __all__) per Chunk 1.
+    """
+    from lingvodoc import keto_client
 
     # Pre-check 2: approve_entities perspective-state bypass.
     if subject == 'approve_entities' and isinstance(subject_id, (list, tuple)):
@@ -568,5 +615,32 @@ def check_shadow(client_id, request, action, subject, subject_id):
             "[keto-shadow] mismatch: subject=%s action=%s subject_id=%r "
             "user_id=%s direct=%s keto=%s",
             subject, action, subject_id, user_id, direct_answer, keto_answer)
+
+    return direct_answer
+
+
+def check_shadow_for_user(user, action, subject, subject_id):
+    """User-form overload of check_shadow — runs check_direct_for_user +
+    check_keto_for_user in parallel; logs mismatches; returns the direct
+    answer. Same purpose as check_shadow; for callers without a request.
+    """
+    direct_answer = check_direct_for_user(user, action, subject, subject_id)
+
+    try:
+        keto_answer = check_keto_for_user(user, action, subject, subject_id)
+    except Exception as exc:
+        log.warning(
+            "[keto-shadow] check_keto_for_user raised %s: user_id=%s action=%s "
+            "subject=%s subject_id=%r — using check_direct answer (%r)",
+            type(exc).__name__, user.id if user else None,
+            action, subject, subject_id, direct_answer)
+        return direct_answer
+
+    if direct_answer != keto_answer:
+        log.warning(
+            "[keto-shadow] mismatch: subject=%s action=%s subject_id=%r "
+            "user_id=%s direct=%s keto=%s",
+            subject, action, subject_id,
+            user.id if user else None, direct_answer, keto_answer)
 
     return direct_answer

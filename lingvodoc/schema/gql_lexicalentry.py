@@ -577,17 +577,20 @@ class ConnectLexicalEntries(graphene.Mutation):
         # Override create permission check, depends only on the user.
         # Admin is assumed to have all permissions.
 
+        # Chunk 9.3 Step 4: predicate-checks routed through acl.check_dispatch
+        # (canonical permission API; respects KETO_ENABLED + SHADOW_MODE + the
+        # deactivated-user gate). Preserves the wildcard-check-once optimization
+        # by keeping create_override_flag as a separate up-front check.
+        from lingvodoc import acl
+        _client_id = info.context["client_id"]
+        _request = info.context.request
+
         create_override_flag = (user.id == 1)
 
         if not create_override_flag:
-
-            group = DBSession.query(dbGroup).join(dbBaseGroup).filter(
-                dbBaseGroup.subject == 'lexical_entries_and_entities',
-                dbGroup.subject_override == True,
-                dbBaseGroup.action == 'create').one()
-
-            create_override_flag = (
-                user.is_active and user in group.users)
+            create_override_flag = acl.check_dispatch(
+                _client_id, _request, 'create',
+                'lexical_entries_and_entities', None)
 
         create_flag_dict = {}
 
@@ -606,16 +609,9 @@ class ConnectLexicalEntries(graphene.Mutation):
                     create_flag = create_flag_dict[perspective_id]
 
                 else:
-
-                    group = DBSession.query(dbGroup).join(dbBaseGroup).filter(
-                        dbBaseGroup.subject == 'lexical_entries_and_entities',
-                        dbGroup.subject_client_id == perspective_id[0],
-                        dbGroup.subject_object_id == perspective_id[1],
-                        dbBaseGroup.action == 'create').one()
-
-                    create_flag = (
-                        user.is_active and user in group.users)
-
+                    create_flag = acl.check_dispatch(
+                        _client_id, _request, 'create',
+                        'lexical_entries_and_entities', perspective_id)
                     create_flag_dict[perspective_id] = create_flag
 
             # Ensuring that the lexical entry has all link tags.

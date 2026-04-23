@@ -1,5 +1,6 @@
 __author__ = 'alexander'
 
+import collections
 import copy
 import logging
 import traceback
@@ -765,22 +766,36 @@ def view_dictionary_roles(request):  # tested & in docs
     dictionary = DBSession.query(Dictionary).filter_by(client_id=client_id, object_id=object_id).first()
     if dictionary:
         if not dictionary.marked_for_deletion:
-            bases = DBSession.query(BaseGroup).filter_by(dictionary_default=True)
-            roles_users = dict()
-            roles_organizations = dict()
-            for base in bases:
-                group = DBSession.query(Group).filter_by(base_group_id=base.id,
-                                                         subject_object_id=object_id,
-                                                         subject_client_id=client_id).first()
-                perm = base.name
-                users = []
-                for user in group.users:
-                    users += [user.id]
-                organizations = []
-                for org in group.organizations:
-                    organizations += [org.id]
-                roles_users[perm] = users
-                roles_organizations[perm] = organizations
+            # Chunk 9.3 Step 4: enumeration source migrated to Keto.
+            # Wire shape preserved: {role_name: [user_ids]} keyed by
+            # BaseGroup.name (the human-readable label like "Can edit
+            # dictionary options"). Per-namespace lookup, then map relation
+            # back to BaseGroup → BaseGroup.name. Organizations side
+            # returns empty per migration rationale (see resolve_roles in
+            # gql_dictionary.py).
+            from lingvodoc import keto_client
+            bases = DBSession.query(BaseGroup).filter_by(dictionary_default=True).all()
+            rel_to_base = {f"{b.subject}_{b.action}": b for b in bases}
+            obj = f"{client_id}_{object_id}"
+
+            roles_users = {b.name: [] for b in bases}
+            roles_organizations = {b.name: [] for b in bases}
+
+            bases_by_ns = collections.defaultdict(list)
+            for b in bases:
+                bases_by_ns[b.subject].append(b)
+            for ns, ns_bases in bases_by_ns.items():
+                actions_in_ns = {b.action for b in ns_bases}
+                user_relations = keto_client.list_permissions_on_object(ns, obj)
+                for user_id, relations in user_relations.items():
+                    for rel in relations:
+                        if rel not in actions_in_ns:
+                            continue
+                        base = rel_to_base.get(f"{ns}_{rel}")
+                        if base is None:
+                            continue
+                        roles_users[base.name].append(user_id)
+
             response['roles_users'] = roles_users
             response['roles_organizations'] = roles_organizations
 

@@ -72,9 +72,41 @@ from lingvodoc.views.v2.utils import (
 )
 
 from lingvodoc.cache.caching import CACHE
+from lingvodoc import keto_client
 from lingvodoc.acl import check_dispatch as acl_check
 from lingvodoc.permissions import revoke_user_permission
 from lingvodoc.utils.creation import add_user_to_group
+
+
+def _move_users_via_keto_enumeration(src_group, dst_group, base):
+    """Chunk 9.3 Step 4 helper for the merge.py role-copy pattern.
+
+    Replaces the legacy `users = list(src_group.users); for user in users:
+    revoke + add` enumeration. Lists users with the matching grant via
+    Keto, bulk-fetches User instances (legacy helpers expect User objects),
+    then routes through the existing revoke/add_user_to_group pair.
+
+    Same end state as the legacy code on both sides (SQL row moved,
+    Keto tuple moved via the helpers' write-through). Used by the 4
+    role-copy sites in dictionary_merge / perspective_merge.
+    """
+    if src_group.subject_override:
+        src_obj = keto_client.ALL
+    elif src_group.subject_client_id is not None:
+        src_obj = f"{src_group.subject_client_id}_{src_group.subject_object_id}"
+    else:
+        src_obj = str(src_group.subject_object_id)
+    user_relations = keto_client.list_permissions_on_object(base.subject, src_obj)
+    user_ids = [
+        uid for uid, rels in user_relations.items() if base.action in rels]
+    if not user_ids:
+        return
+    users = DBSession.query(User).filter(User.id.in_(user_ids)).all()
+    src_subject_id = (src_group.subject_client_id, src_group.subject_object_id)
+    for user in users:
+        # Guards dropped: revoke/add_user_to_group are idempotent.
+        revoke_user_permission(user, base, subject_id=src_subject_id)
+        add_user_to_group(user, dst_group)
 
 log = logging.getLogger(__name__)
 
@@ -170,14 +202,7 @@ def merge_dictionaries(request):  # TODO: test
                                                          subject_object_id=object_id,
                                                          subject_client_id=client_id).first()
                 if existing:
-                    users = list(group.users)
-                    for user in users:
-                        # Remove from source group; add to existing target group.
-                        # Guards dropped: revoke/add_user_to_group are idempotent.
-                        revoke_user_permission(
-                            user, base,
-                            subject_id=(group.subject_client_id, group.subject_object_id))
-                        add_user_to_group(user, existing)
+                    _move_users_via_keto_enumeration(group, existing, base)
                 else:
                     # NB: legacy code constructs new_group with subject_object_id
                     # and subject_client_id SWAPPED relative to the filter_by above
@@ -188,12 +213,7 @@ def merge_dictionaries(request):  # TODO: test
                                       subject_object_id=client_id,
                                       subject_client_id=object_id)
                     DBSession.add(new_group)
-                    users = list(group.users)
-                    for user in users:
-                        revoke_user_permission(
-                            user, base,
-                            subject_id=(group.subject_client_id, group.subject_object_id))
-                        add_user_to_group(user, new_group)
+                    _move_users_via_keto_enumeration(group, new_group, base)
                 group.marked_for_deletion = True
             dicti.marked_for_deletion = True
         request.response.status = HTTPOk.code
@@ -244,22 +264,19 @@ def merge_perspectives_api(request):  # TODO: test
                 raise KeyError("Perspective do not exist in the system")
             if dictionary_client_id != perspe.parent_client_id or dictionary_object_id != perspe.parent_object_id:
                 raise KeyError("Both perspective should from same dictionary.")
-        base = DBSession.query(BaseGroup).filter_by(subject='merge', action='create').first()
-        override = DBSession.query(Group).filter_by(base_group_id=base.id, subject_override = True).first()
+        # Chunk 9.3 Step 4: predicate-checks routed through acl.check_dispatch
+        # (imported as acl_check). check_dispatch already does "specific OR
+        # wildcard" via batch_check — collapses the legacy override-then-specific
+        # dance into single calls.
         if not user.is_active:
             raise KeyError("Not enough permission to do that")
-        if user not in override.users:
-            group = DBSession.query(Group).filter_by(base_group_id=base.id,
-                                                  subject_client_id=dictionary_client_id,
-                                                  subject_object_id=dictionary_object_id).first()
-            if user not in group.users:
+        if not acl_check(request.authenticated_userid, request, 'create', 'merge',
+                         (dictionary_client_id, dictionary_object_id)):
+            raise KeyError("Not enough permission to do that")
+        if client_id and object_id:
+            if not acl_check(request.authenticated_userid, request, 'create', 'merge',
+                             (client_id, object_id)):
                 raise KeyError("Not enough permission to do that")
-            if client_id and object_id:
-                gr = DBSession.query(Group).filter_by(base_group_id=base.id,
-                                                      subject_client_id=client_id,
-                                                      subject_object_id=object_id).first()
-                if user not in gr.users:
-                    raise KeyError("Not enough permission to do that")
 
         if not client_id and not object_id:
             subreq = Request.blank('/dictionary/%s/%s/perspective' % (dictionary_client_id, dictionary_object_id))
@@ -336,12 +353,7 @@ def merge_perspectives_api(request):  # TODO: test
                                                          subject_object_id=object_id,
                                                          subject_client_id=client_id).first()
                 if existing:
-                    users = list(group.users)
-                    for user in users:
-                        revoke_user_permission(
-                            user, base,
-                            subject_id=(group.subject_client_id, group.subject_object_id))
-                        add_user_to_group(user, existing)
+                    _move_users_via_keto_enumeration(group, existing, base)
                 else:
                     # Same subject-id swap in constructor as the dictionary-merge
                     # site above. Preserved for parity; pre-existing bug.
@@ -349,12 +361,7 @@ def merge_perspectives_api(request):  # TODO: test
                                       subject_object_id=client_id,
                                       subject_client_id=object_id)
                     DBSession.add(new_group)
-                    users = list(group.users)
-                    for user in users:
-                        revoke_user_permission(
-                            user, base,
-                            subject_id=(group.subject_client_id, group.subject_object_id))
-                        add_user_to_group(user, new_group)
+                    _move_users_via_keto_enumeration(group, new_group, base)
                 group.marked_for_deletion = True
             parent.marked_for_deletion = True
         new_persp.marked_for_deletion = False  # TODO: check where it is deleted

@@ -215,33 +215,17 @@ def _keto_tuples_for_bulk_entries(entries):
 # ---------------------------------------------------------------------
 
 
-def grant_user_permission(
+def _ensure_group_and_membership(
     user, basegroup, subject_id=None, subject_override=False
 ):
-    """Grant `user` the permission identified by `basegroup` on the
-    resource identified by `subject_id` (or wildcard if
-    `subject_override=True`).
+    """SQL-side dedup-safe membership ensure: looks up or creates the
+    Group row for (basegroup, subject_id/override), then ensures the
+    user is a member. Returns the Group row.
 
-    Behavior matches the legacy direct-ORM pattern:
-        if user not in group.users: group.users.append(user)
-
-    Group row is created on-demand if (basegroup, subject_id, override)
-    doesn't already exist. Idempotent on the user_to_group_association
-    side (no duplicate row if user already in group).
-
-    Args:
-        user: User instance.
-        basegroup: BaseGroup instance.
-        subject_id: tuple (cid, oid) for compound IDs, or int for
-            single-int IDs (organization), or None when
-            subject_override=True.
-        subject_override: True for wildcard ("__all__" in Keto terms).
-
-    Returns:
-        The Group row (created or existing).
+    Shared between grant_user_permission and grant_user_permission_dedup;
+    extracted because the SQL side is identical, only the Keto-side
+    handling differs between the two.
     """
-    # --- SQL path (Chunk 8 body) ---
-
     if subject_override:
         group = (
             DBSession.query(Group)
@@ -278,11 +262,83 @@ def grant_user_permission(
     if user not in group.users:
         group.users.append(user)
 
-    # --- Keto mirror ---
+    return group
+
+
+def grant_user_permission(
+    user, basegroup, subject_id=None, subject_override=False
+):
+    """Grant `user` the permission identified by `basegroup` on the
+    resource identified by `subject_id` (or wildcard if
+    `subject_override=True`).
+
+    Behavior matches the legacy direct-ORM pattern:
+        if user not in group.users: group.users.append(user)
+
+    Group row is created on-demand if (basegroup, subject_id, override)
+    doesn't already exist. SQL side is idempotent (no duplicate row if
+    user already in group). **Keto side is NOT** — repeated calls write
+    duplicate tuples per Chunk 6's "Keto inserts are not idempotent"
+    finding. For runtime request flows (single grant per call) this is
+    fine. For script-style loops where the same grant may be replayed,
+    use `grant_user_permission_dedup` instead.
+
+    Args:
+        user: User instance.
+        basegroup: BaseGroup instance.
+        subject_id: tuple (cid, oid) for compound IDs, or int for
+            single-int IDs (organization), or None when
+            subject_override=True.
+        subject_override: True for wildcard ("__all__" in Keto terms).
+
+    Returns:
+        The Group row (created or existing).
+    """
+    group = _ensure_group_and_membership(
+        user, basegroup, subject_id, subject_override)
+
+    # --- Keto mirror (unconditional insert; not idempotent on Keto side) ---
     obj = ALL if subject_override else encode_object(subject_id)
     _keto_write_tuples_safe([
         (basegroup.subject, obj, basegroup.action, user.id)
     ])
+
+    return group
+
+
+def grant_user_permission_dedup(
+    user, basegroup, subject_id=None, subject_override=False
+):
+    """Dedup-safe variant of `grant_user_permission` — checks Keto for an
+    existing tuple before insert.
+
+    Why: Keto inserts are NOT idempotent (each insert generates a fresh
+    UUID `shard_id`, so the same logical tuple can be inserted as multiple
+    rows — see Chunk 6 finding). Script-style loops that may grant the
+    same (user, basegroup, subject_id) more than once would multiply
+    Keto tuples. This helper guards with a `keto_client.check()` first.
+
+    Use sites:
+    - Script grant paths in `convert_five_tiers.py` and
+      `dictionary_dialeqt_converter.py` (replaced the legacy
+      `if user not in new_group.users: new_group.users.append(user)`
+      pattern).
+    - Anywhere else a dedup-safe grant is needed (over `grant_user_permission`'s
+      single-shot flavor).
+
+    Performance cost: one extra Keto `check` per call (~1-2ms localhost).
+    Negligible for scripts; for hot runtime grant paths,
+    `grant_user_permission` is preferred.
+    """
+    group = _ensure_group_and_membership(
+        user, basegroup, subject_id, subject_override)
+
+    # --- Keto mirror with dedup ---
+    obj = ALL if subject_override else encode_object(subject_id)
+    if not keto_client.check(basegroup.subject, obj, basegroup.action, user.id):
+        _keto_write_tuples_safe([
+            (basegroup.subject, obj, basegroup.action, user.id)
+        ])
 
     return group
 

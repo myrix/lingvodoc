@@ -387,20 +387,17 @@ class CreateGrantPermission(graphene.Mutation):
                                                   message=req['message']).first():
             raise ResponseError(message="Request already exists")
 
-        grantadmins = list()
-        group = DBSession.query(dbGroup).join(dbBaseGroup).filter(dbBaseGroup.subject == 'grant',
-                                                              dbGroup.subject_override == True,
-                                                              dbBaseGroup.action == 'approve').one()
+        # Chunk 9.3 Step 4: enumerate wildcard 'grant#approve' admins via Keto.
+        from lingvodoc import keto_client
+        user_relations = keto_client.list_permissions_on_object('grant', keto_client.ALL)
+        grantadmin_ids = sorted(
+            uid for uid, rels in user_relations.items() if 'approve' in rels)
 
-        for user in group.users:
-            if user not in grantadmins:
-                grantadmins.append(user)
-
-        if not grantadmins:
+        if not grantadmin_ids:
             raise ResponseError("No administrators")
 
-        for grantadmin in grantadmins:
-            req['recipient_id'] = grantadmin.id
+        for grantadmin_id in grantadmin_ids:
+            req['recipient_id'] = grantadmin_id
             create_one_userrequest(req)
 
         return CreateGrantPermission(triumph=True)
@@ -506,18 +503,15 @@ class AdministrateOrg(graphene.Mutation):
                                                   message=req['message']).first():
             raise ResponseError(message="Request already exists")
 
-        orgadmins = list()
-        group = DBSession.query(dbGroup).join(dbBaseGroup).filter(dbBaseGroup.subject == 'organization',
-                                                              dbGroup.subject_override == True,
-                                                              dbBaseGroup.action == 'approve').one()
-
-        for user in group.users:
-            if user not in orgadmins:
-                orgadmins.append(user)
-        if not orgadmins:
+        # Chunk 9.3 Step 4: enumerate wildcard 'organization#approve' admins via Keto.
+        from lingvodoc import keto_client
+        user_relations = keto_client.list_permissions_on_object('organization', keto_client.ALL)
+        orgadmin_ids = sorted(
+            uid for uid, rels in user_relations.items() if 'approve' in rels)
+        if not orgadmin_ids:
             raise ResponseError(message="No administrators")
-        for orgadmin in orgadmins:
-            req['recipient_id'] = orgadmin.id
+        for orgadmin_id in orgadmin_ids:
+            req['recipient_id'] = orgadmin_id
             create_one_userrequest(req)
 
         return AdministrateOrg(triumph=True)

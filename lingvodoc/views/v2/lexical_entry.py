@@ -1,5 +1,6 @@
 __author__ = 'alexander'
 
+from lingvodoc import acl
 from lingvodoc.exceptions import CommonException
 from lingvodoc.models import (
     BaseGroup,
@@ -197,12 +198,11 @@ def bulk_group_entities(request):  # tested
                                         parent_object_id=tag_ent['parent_object_id'])
                     lex = DBSession.query(LexicalEntry).filter_by(client_id=tag_ent['parent_client_id'],
                                                                   object_id=tag_ent['parent_object_id']).one()
-                    group = DBSession.query(Group).join(BaseGroup).filter(
-                        BaseGroup.subject == 'lexical_entries_and_entities',
-                        Group.subject_client_id == lex.parent_client_id,
-                        Group.subject_object_id == lex.parent_object_id,
-                        BaseGroup.action == 'create').one()
-                    if user in group.users and user.is_active:
+                    # Chunk 9.3 Step 4: predicate-check via acl.check_dispatch.
+                    if acl.check_dispatch(
+                            client.id, request, 'create',
+                            'lexical_entries_and_entities',
+                            (lex.parent_client_id, lex.parent_object_id)):
                         tag_entity.publishingentity.accepted = True
         # if 'tag' in req:
         #     tags.append(req['tag'])
@@ -237,12 +237,11 @@ def bulk_group_entities(request):  # tested
                         tag_entity = Entity(client_id=client.id,
                                             field=field, content=tag, parent=lex)
 
-                        group = DBSession.query(Group).join(BaseGroup).filter(
-                            BaseGroup.subject == 'lexical_entries_and_entities',
-                            Group.subject_client_id == lex.parent_client_id,
-                            Group.subject_object_id == lex.parent_object_id,
-                            BaseGroup.action == 'create').one()
-                        if user in group.users and user.is_active:
+                        # Chunk 9.3 Step 4: predicate-check via acl.check_dispatch.
+                        if acl.check_dispatch(
+                                client.id, request, 'create',
+                                'lexical_entries_and_entities',
+                                (lex.parent_client_id, lex.parent_object_id)):
                             tag_entity.publishingentity.accepted = True
             request.response.status = HTTPOk.code
             response['counter'] = client.counter
@@ -326,12 +325,12 @@ def create_group_entity(request):  # tested
                                         object_id=object_id,
                                         field=field, content=tag, parent=lex)   # wait, what? this shouldn't work if given object i and more than one tag is created
 
-                    group = DBSession.query(Group).join(BaseGroup).filter(
-                        BaseGroup.subject == 'lexical_entries_and_entities',
-                        Group.subject_client_id == tag_entity.parent.parent.client_id,
-                        Group.subject_object_id == tag_entity.parent.parent.object_id,
-                        BaseGroup.action == 'create').one()
-                    if user in group.users and user.is_active:
+                    # Chunk 9.3 Step 4: predicate-check via acl.check_dispatch.
+                    if acl.check_dispatch(
+                            client.id, request, 'create',
+                            'lexical_entries_and_entities',
+                            (tag_entity.parent.parent.client_id,
+                             tag_entity.parent.parent.object_id)):
                         tag_entity.publishingentity.accepted = True
         request.response.status = HTTPOk.code
         return response
@@ -567,18 +566,16 @@ def move_lexical_entry(request):
     entry = DBSession.query(LexicalEntry).filter_by(client_id=client_id, object_id=object_id).first()
     parent = DBSession.query(LexicalEntry).filter_by(client_id=cli_id, object_id=obj_id).first()
     if entry and parent:
-        groupoverride = DBSession.query(Group)\
-            .filter_by(subject_override=True)\
-            .join(BaseGroup)\
-            .filter_by(subject='lexical_entries_and_entities')\
-            .first()
-        group = DBSession.query(Group)\
-            .filter_by(subject_client_id=parent.parent_client_id, subject_object_id=parent.parent_object_id)\
-            .join(BaseGroup)\
-            .filter_by(subject='lexical_entries_and_entities')\
-            .first()
-        if user not in groupoverride.users and  user not in group.users:
-                raise CommonException("You should only move to lexical entires you own.")
+        # Chunk 9.3 Step 4: legacy code .first()'s a Group with subject filter
+        # only (no action filter) — non-deterministic which action it picks.
+        # Migration target: 'create' permission on the destination perspective
+        # (the most likely intended check given the operation; preserves
+        # acl.check_dispatch's wildcard-OR-specific batch_check semantics).
+        if not acl.check_dispatch(
+                client.id, request, 'create',
+                'lexical_entries_and_entities',
+                (parent.parent_client_id, parent.parent_object_id)):
+            raise CommonException("You should only move to lexical entires you own.")
         if not user.is_active:
                 raise CommonException("This user account is deactivated, it can't be used to move lexical "
                     "entries.")

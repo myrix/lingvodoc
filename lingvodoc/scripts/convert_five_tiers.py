@@ -33,6 +33,7 @@ from lingvodoc.models import (
 )
 from pyramid.httpexceptions import HTTPError
 from lingvodoc.cache.caching import TaskStatus
+from lingvodoc.permissions import grant_user_permission_dedup
 from lingvodoc.scripts import elan_parser
 from lingvodoc.models import (
     user_to_group_association,
@@ -528,15 +529,15 @@ def convert_five_tiers(
             DBSession.add(first_perspective)
             owner_client = DBSession.query(Client).filter_by(id=parent.client_id).first()
             owner = owner_client.user
+            # Chunk 9.3 Step 4: dedup-safe Keto-mirroring grant helper.
+            # grant_user_permission_dedup looks up or creates the Group internally
+            # (replaces explicit Group construction + .users.append guards) and
+            # mirrors to Keto with a check-before-insert to avoid duplicate
+            # tuples per Chunk 6's "Keto inserts not idempotent" finding.
+            persp_subject_id = (first_perspective.client_id, first_perspective.object_id)
             for base in DBSession.query(BaseGroup).filter_by(perspective_default=True):
-                new_group = Group(parent=base,
-                                  subject_object_id=first_perspective.object_id,
-                                  subject_client_id=first_perspective.client_id)
-                if user not in new_group.users:
-                    new_group.users.append(user)
-                if owner not in new_group.users:
-                    new_group.users.append(owner)
-                DBSession.add(new_group)
+                grant_user_permission_dedup(user, base, subject_id=persp_subject_id)
+                grant_user_permission_dedup(owner, base, subject_id=persp_subject_id)
                 DBSession.flush()
         first_perspective_client_id = first_perspective.client_id
         first_perspective_object_id = first_perspective.object_id
@@ -563,15 +564,11 @@ def convert_five_tiers(
             DBSession.add(second_perspective)
             owner_client = DBSession.query(Client).filter_by(id=parent.client_id).first()
             owner = owner_client.user
+            # Chunk 9.3 Step 4: see comment on first_perspective grants above.
+            persp_subject_id = (second_perspective.client_id, second_perspective.object_id)
             for base in DBSession.query(BaseGroup).filter_by(perspective_default=True):
-                new_group = Group(parent=base,
-                                  subject_object_id=second_perspective.object_id,
-                                  subject_client_id=second_perspective.client_id)
-                if user not in new_group.users:
-                    new_group.users.append(user)
-                if owner not in new_group.users:
-                    new_group.users.append(owner)
-                DBSession.add(new_group)
+                grant_user_permission_dedup(user, base, subject_id=persp_subject_id)
+                grant_user_permission_dedup(owner, base, subject_id=persp_subject_id)
 
         second_perspective_client_id = second_perspective.client_id
         second_perspective_object_id = second_perspective.object_id

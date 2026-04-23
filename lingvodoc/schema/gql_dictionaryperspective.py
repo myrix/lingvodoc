@@ -1631,40 +1631,43 @@ class DictionaryPerspective(LingvodocObjectType):
         if not perspective or perspective.marked_for_deletion:
             raise ResponseError(message="Perspective with such ID doesn`t exists in the system")
 
-        # Chunk 9.3 dual-format: emit both roles_ids (legacy) AND roles_names
-        # (canonical). Source stays SQL during transition.
-        from lingvodoc.permissions import ROLE_ID_TO_NAME
+        # Chunk 9.3 Step 4: enumeration source migrated to Keto via
+        # list_permissions_on_object. See gql_dictionary.resolve_roles for
+        # the shape rationale; this is the perspective_default counterpart.
+        from lingvodoc.permissions import ROLE_CATALOG, ROLE_ID_TO_NAME
+        from lingvodoc import keto_client
 
-        bases = DBSession.query(dbBaseGroup).filter_by(perspective_default=True)
+        obj = f"{client_id}_{object_id}"
+        bases = DBSession.query(dbBaseGroup).filter_by(perspective_default=True).all()
+        rel_to_base = {f"{b.subject}_{b.action}": b for b in bases}
+
         roles_users_ids = defaultdict(list)
         roles_users_names = defaultdict(list)
-        roles_organizations_ids = defaultdict(list)
-        roles_organizations_names = defaultdict(list)
-        for base in bases:
-            group = DBSession.query(dbGroup).filter_by(base_group_id=base.id,
-                                                     subject_object_id=object_id,
-                                                     subject_client_id=client_id).first()
-            if not group:
-                continue
-            role_name = ROLE_ID_TO_NAME.get(base.id)
-            for user in group.users:
-                roles_users_ids[user.id].append(base.id)
-                if role_name is not None:
-                    roles_users_names[user.id].append(role_name)
-            for org in group.organizations:
-                roles_organizations_ids[org.id].append(base.id)
-                if role_name is not None:
-                    roles_organizations_names[org.id].append(role_name)
+        bases_by_ns = defaultdict(list)
+        for b in bases:
+            bases_by_ns[b.subject].append(b)
+        for ns, ns_bases in bases_by_ns.items():
+            actions_in_ns = {b.action for b in ns_bases}
+            user_relations = keto_client.list_permissions_on_object(ns, obj)
+            for user_id, relations in user_relations.items():
+                for rel in relations:
+                    if rel not in actions_in_ns:
+                        continue
+                    base = rel_to_base.get(f"{ns}_{rel}")
+                    if base is None:
+                        continue
+                    roles_users_ids[user_id].append(base.id)
+                    role_name = ROLE_ID_TO_NAME.get(base.id)
+                    if role_name is not None:
+                        roles_users_names[user_id].append(role_name)
+
         roles_users = [
             {"user_id": x,
              "roles_ids": roles_users_ids[x],
              "roles_names": roles_users_names[x]}
             for x in roles_users_ids]
-        roles_organizations = [
-            {"user_id": x,
-             "roles_ids": roles_organizations_ids[x],
-             "roles_names": roles_organizations_names[x]}
-            for x in roles_organizations_ids]
+        # See gql_dictionary.resolve_roles for the empty-organizations note.
+        roles_organizations = []
         return UserAndOrganizationsRoles(roles_users=roles_users, roles_organizations=roles_organizations)
 
     @fetch_object()

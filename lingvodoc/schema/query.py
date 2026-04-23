@@ -1651,13 +1651,27 @@ class Query(graphene.ObjectType):
             user = Client.get_user_by_client_id(client_id)
         if not user:
             return None
-        all_basegroups = DBSession.query(dbBaseGroup).all()
-        user_groups = list()
-        for base in all_basegroups:
-            group = DBSession.query(dbGroup).filter(dbGroup.base_group_id==base.id).first()
-            if group:
-                if user in group.users:
-                    user_groups.append(base.name)
+
+        # Chunk 9.3 Step 4: enumerate user's permissions via Keto, dedup
+        # by basegroup name. The legacy code used .first() per basegroup
+        # (non-deterministic since basegroup may have many Groups for
+        # different subject_ids); we dedup by base.name here for the same
+        # "any membership counts" semantics.
+        from lingvodoc import keto_client
+        rel_to_base = {
+            (b.subject, b.action): b
+            for b in DBSession.query(dbBaseGroup).all()}
+
+        seen = set()
+        user_groups = []
+        ns_obj_relations = keto_client.list_permissions_of_user(user.id)
+        for namespace, obj_relations in ns_obj_relations.items():
+            for relations in obj_relations.values():
+                for relation in relations:
+                    base = rel_to_base.get((namespace, relation))
+                    if base is not None and base.id not in seen:
+                        seen.add(base.id)
+                        user_groups.append(base.name)
         return user_groups
 
     def resolve_select_tags_metadata(self, info):
@@ -2231,21 +2245,57 @@ class Query(graphene.ObjectType):
             else:
                 # available dictionaries
 
+                # Chunk 9.3 Step 4: enumerate user's permissions via Keto.
+                # We need to know which BaseGroups each tuple belongs to so
+                # we can split into the dictionary-default and perspective-default
+                # buckets the dispatch logic uses; build (namespace, action) →
+                # BaseGroup index up front.
+                from lingvodoc import keto_client
+                rel_to_base = {
+                    (b.subject, b.action): b
+                    for b in DBSession.query(dbBaseGroup).all()}
+
                 dictstemp_set = set()
                 group_tuples = []
                 isadmin = False
-                for group in user.groups: # todo: LOOK AT ME this is really bad. rewrite me from group point of view
-                    subject_id = (group.subject_client_id, group.subject_object_id)
-                    if group.parent.dictionary_default:
-                        if group.subject_override:
-                            isadmin = True
+                ns_obj_relations = keto_client.list_permissions_of_user(user.id)
+                for namespace, obj_relations in ns_obj_relations.items():
+                    if isadmin:
+                        break
+                    for obj, relations in obj_relations.items():
+                        if isadmin:
                             break
-                        dictstemp_set.add(subject_id)
-                    if group.parent.perspective_default:
-                        if group.subject_override:
-                            isadmin = True
-                            break
-                    group_tuples.append(subject_id)
+                        subject_override = (obj == keto_client.ALL)
+                        subject_client_id = None
+                        subject_object_id = None
+                        if not subject_override:
+                            if '_' in obj:
+                                cid_s, oid_s = obj.split('_', 1)
+                                try:
+                                    subject_client_id = int(cid_s)
+                                    subject_object_id = int(oid_s)
+                                except ValueError:
+                                    continue
+                            else:
+                                try:
+                                    subject_object_id = int(obj)
+                                except ValueError:
+                                    continue
+                        subject_id = (subject_client_id, subject_object_id)
+                        for relation in relations:
+                            base = rel_to_base.get((namespace, relation))
+                            if base is None:
+                                continue
+                            if base.dictionary_default:
+                                if subject_override:
+                                    isadmin = True
+                                    break
+                                dictstemp_set.add(subject_id)
+                            if base.perspective_default:
+                                if subject_override:
+                                    isadmin = True
+                                    break
+                            group_tuples.append(subject_id)
 
                 if not isadmin:
 
