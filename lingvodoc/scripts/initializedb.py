@@ -433,6 +433,34 @@ def data_init(manager, accounts, dbname):
                     admin_account.groups.append(adm_group)
         DBSession.flush()
 
+        # --- Chunk 9.5+ Keto-side seeding (per "initializedb.py disposition"
+        # decision (d) in plans/2026_04_14_keto_permissions/rationale.md). ---
+        # Mirrors the legacy admin-grants block above into Keto: every
+        # basegroup becomes an `<subject>:__all__#<action>@User:<admin_id>`
+        # tuple, matching what migrate_to_keto would produce from the
+        # legacy state. Coexists with the legacy block during the
+        # transition; Chunk 12 removes the legacy block above (BaseGroup
+        # creation + Group creation + adm_group_list loop) and leaves only
+        # this Keto-seeding block as the canonical admin-permissions setup.
+        # On fresh-from-empty CI provisioning, this ensures Keto has the
+        # admin tuples the post-Chunk-12 check_keto path expects.
+        try:
+            from lingvodoc import keto_client
+            from lingvodoc.permissions import _keto_write_tuples_safe
+            keto_admin_tuples = [
+                (bg.subject, keto_client.ALL, bg.action, admin_account.id)
+                for bg in base_groups
+            ]
+            _keto_write_tuples_safe(keto_admin_tuples)
+            print(f"Seeded {len(keto_admin_tuples)} admin Keto tuples (subject_override→__all__).")
+        except Exception as exc:
+            # Non-fatal: legacy admin grants are functional via the SQL
+            # path above; Keto seeding failure leaves the system in
+            # legacy-only state. Log loudly; operator runs migrate_to_keto
+            # to recover. Defensive — Chunk 12 removes the legacy fallback
+            # and this becomes hard-required.
+            print(f"WARNING: Keto admin-tuple seeding failed: {exc}", file=sys.stderr)
+
         if test_init:
             try:
                 test_account = User(login="Test",
@@ -461,6 +489,23 @@ def data_init(manager, accounts, dbname):
                     if group not in test_account.groups:
                         test_account.groups.append(group)
                 DBSession.flush()
+
+                # --- Chunk 9.5+ Keto-side seeding for test user ---
+                # Same Chunk-12 transition logic as the admin block above.
+                # Mirrors the test_account.groups.append(group) loop into
+                # Keto: each of the 4 basegroups becomes a
+                # `<subject>:__all__#<action>@User:<test_account_id>` tuple.
+                try:
+                    from lingvodoc import keto_client
+                    from lingvodoc.permissions import _keto_write_tuples_safe
+                    keto_test_tuples = [
+                        (bg.subject, keto_client.ALL, bg.action, test_account.id)
+                        for bg in basegroups
+                    ]
+                    _keto_write_tuples_safe(keto_test_tuples)
+                    print(f"Seeded {len(keto_test_tuples)} test-user Keto tuples.")
+                except Exception as exc:
+                    print(f"WARNING: Keto test-user-tuple seeding failed: {exc}", file=sys.stderr)
                 translationatom = DBSession.query(TranslationAtom)\
                     .join(TranslationGist).\
                     filter(TranslationAtom.content == "WiP",
