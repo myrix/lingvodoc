@@ -33,12 +33,80 @@ Output format:
     NEW caller sites (file:line, unique):
       <file>:<line>   (N hits)   <first-line snippet of stack>
       ...
+
+AUTOFLUSH NOISE AUTO-TAGGING (added 2026-04-23 per chunk_9_5 review):
+
+The "deepest non-framework caller" heuristic mis-attributes SQL emitted
+during a SQLAlchemy autoflush/commit to the flush trigger site rather
+than the actual mutation site. When the source line at the reported
+file:line is literally `DBSession.flush()`, `transaction.manager.commit()`,
+or similar, the analyzer prints `[likely autoflush noise: source line is
+\\`...\\`]` next to that site. The tag is informational — sites still
+appear in the report and contribute to the exit code; the human reading
+the output uses the tag as a hint to discount that site rather than
+chase it as a real bug. Full rationale + per-site classification workflow
+in plans/2026_04_14_keto_permissions/chunk_9_5/README.md.
 """
 
 import argparse
 import collections
+import linecache
 import re
 import sys
+
+
+# Auto-tag heuristic for "the deepest non-framework frame is just a generic
+# flush/commit call, not the actual mutation site" pattern.
+#
+# Why: SQLAlchemy autoflush emits SQL during a `flush()` / `commit()` /
+# `_autoflush()` call, which can be in unrelated code (cache layer,
+# transaction boundary, autoflush during an unrelated query.update()). The
+# analyzer's "deepest non-framework caller" frame attributes the SQL to
+# wherever the flush was triggered, NOT where the actual user_to_group_association
+# row was added/removed/marked. The actual mutation happened earlier in the
+# request and isn't visible in the SQL execution stack.
+#
+# This tag flags those sites so the human reading the report knows to discount
+# them rather than chasing what looks like a bug. See chunk_9_5/README.md
+# "Analyzer heuristic limitation" for full rationale.
+#
+# Patterns match the SOURCE LINE at the reported file:line (read via
+# linecache). If the line is literally one of these calls, the site is
+# almost certainly an autoflush artifact:
+AUTOFLUSH_NOISE_PATTERNS = [
+    # Plain explicit flush calls
+    re.compile(r'\bDBSession\s*\.\s*flush\s*\('),
+    re.compile(r'\bsession\s*\.\s*flush\s*\('),
+    re.compile(r'\.\s*flush\s*\(\s*\)'),
+    # Commit calls
+    re.compile(r'\btransaction\s*\.\s*manager\s*\.\s*commit\s*\('),
+    re.compile(r'\btransaction\s*\.\s*commit\s*\('),
+    re.compile(r'\bDBSession\s*\.\s*commit\s*\('),
+    # Autoflush triggered explicitly (rare but possible)
+    re.compile(r'_autoflush\s*\('),
+]
+
+
+def autoflush_noise_tag(file_path, line_no):
+    """Read the source line at file_path:line_no via linecache; if it matches
+    one of the AUTOFLUSH_NOISE_PATTERNS, return a short tag string. Else None.
+
+    Returns None on any I/O error too — silent best-effort, this is a hint
+    not a hard signal.
+    """
+    if not file_path or not line_no:
+        return None
+    try:
+        line = linecache.getline(file_path, line_no)
+    except Exception:
+        return None
+    if not line:
+        return None
+    stripped = line.strip()
+    for pat in AUTOFLUSH_NOISE_PATTERNS:
+        if pat.search(stripped):
+            return f'[likely autoflush noise: source line is `{stripped[:80]}`]'
+    return None
 
 
 # Lines we emit from poison_log. Keep this aligned with poison_log._log_sql
@@ -220,6 +288,13 @@ def main():
         # Compact one-line summary: file:line in func — hits N kinds=...
         print(f'  {c["full_path"]}:{key[1]} in {c["func"]}()  '
               f'hits={c["hits"]}  kinds={sorted(c["kinds"])}')
+        # Auto-tag obvious autoflush/commit noise (the deepest-frame heuristic
+        # mis-attributes SQLAlchemy autoflush emissions to the flush trigger
+        # site rather than the actual mutation). When the source line at
+        # file:line is literally a flush()/commit() call, hint the human.
+        noise_tag = autoflush_noise_tag(c['full_path'], key[1])
+        if noise_tag:
+            print(f'      {noise_tag}')
         # SQL/class snippet
         snippet = (c['snippet'] or '').replace('\n', ' ')
         if snippet:
