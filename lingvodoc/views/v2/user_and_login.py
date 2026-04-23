@@ -637,14 +637,14 @@ def get_user_info(request):  # tested
         # (namespace, action) → BaseGroup map for name lookup; decode each
         # Keto object string back into the subject_client_id / subject_object_id
         # / subject_override shape the wire format expects.
-        from lingvodoc import keto_client
+        from lingvodoc import keto_client, permissions
         from lingvodoc.models import BaseGroup as _BaseGroup
         rel_to_base = {
             (b.subject, b.action): b
             for b in DBSession.query(_BaseGroup).all()}
 
         roles = list()
-        ns_obj_relations = keto_client.list_permissions_of_user(user.id)
+        ns_obj_relations = permissions.list_permissions_of_user_dispatch(user.id)
         for namespace, obj_relations in ns_obj_relations.items():
             for obj, relations in obj_relations.items():
                 # Decode object string into legacy wire fields.

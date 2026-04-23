@@ -746,7 +746,7 @@ class Dictionary(LingvodocObjectType):  # tested
         # SubjectSet machinery for org-mediated grants is not enabled
         # (see Chunk 3 namespaces.ts future-use comment).
         from lingvodoc.permissions import ROLE_CATALOG, ROLE_ID_TO_NAME
-        from lingvodoc import keto_client
+        from lingvodoc import keto_client, permissions
 
         # Per-namespace lookup: dictionary-default basegroups split across
         # 'dictionary', 'dictionary_role', 'dictionary_status' namespaces.
@@ -767,7 +767,7 @@ class Dictionary(LingvodocObjectType):  # tested
             bases_by_ns[b.subject].append(b)
         for ns, ns_bases in bases_by_ns.items():
             actions_in_ns = {b.action for b in ns_bases}
-            user_relations = keto_client.list_permissions_on_object(ns, obj)
+            user_relations = permissions.list_permissions_on_object_dispatch(ns, obj)
             for user_id, relations in user_relations.items():
                 for rel in relations:
                     if rel not in actions_in_ns:

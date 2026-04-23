@@ -773,7 +773,7 @@ def view_dictionary_roles(request):  # tested & in docs
             # back to BaseGroup → BaseGroup.name. Organizations side
             # returns empty per migration rationale (see resolve_roles in
             # gql_dictionary.py).
-            from lingvodoc import keto_client
+            from lingvodoc import keto_client, permissions
             bases = DBSession.query(BaseGroup).filter_by(dictionary_default=True).all()
             rel_to_base = {f"{b.subject}_{b.action}": b for b in bases}
             obj = f"{client_id}_{object_id}"
@@ -786,7 +786,7 @@ def view_dictionary_roles(request):  # tested & in docs
                 bases_by_ns[b.subject].append(b)
             for ns, ns_bases in bases_by_ns.items():
                 actions_in_ns = {b.action for b in ns_bases}
-                user_relations = keto_client.list_permissions_on_object(ns, obj)
+                user_relations = permissions.list_permissions_on_object_dispatch(ns, obj)
                 for user_id, relations in user_relations.items():
                     for rel in relations:
                         if rel not in actions_in_ns:

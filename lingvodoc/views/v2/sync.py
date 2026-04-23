@@ -499,7 +499,7 @@ def diff_desk(request):
     # Chunk 9.3 Step 4: enumeration source migrated to Keto.
     # Per-Group user list comes from list_permissions_on_object filtered
     # to this Group's relation (BaseGroup.action).
-    from lingvodoc import keto_client
+    from lingvodoc import keto_client, permissions
     for entry in upload_groups:
         group = DBSession.query(Group).filter_by(id=entry).first()
         if group and group.subject_client_id and (get_user_by_client_id(group.subject_client_id).id == user.id or user.id == 1):
@@ -515,7 +515,7 @@ def diff_desk(request):
             else:
                 obj = None
             if obj is not None:
-                user_relations = keto_client.list_permissions_on_object(base.subject, obj)
+                user_relations = permissions.list_permissions_on_object_dispatch(base.subject, obj)
                 gr_req['users'] = [
                     uid for uid, rels in user_relations.items()
                     if base.action in rels]

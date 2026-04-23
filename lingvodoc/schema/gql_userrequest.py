@@ -388,8 +388,8 @@ class CreateGrantPermission(graphene.Mutation):
             raise ResponseError(message="Request already exists")
 
         # Chunk 9.3 Step 4: enumerate wildcard 'grant#approve' admins via Keto.
-        from lingvodoc import keto_client
-        user_relations = keto_client.list_permissions_on_object('grant', keto_client.ALL)
+        from lingvodoc import keto_client, permissions
+        user_relations = permissions.list_permissions_on_object_dispatch('grant', keto_client.ALL)
         grantadmin_ids = sorted(
             uid for uid, rels in user_relations.items() if 'approve' in rels)
 
@@ -504,8 +504,8 @@ class AdministrateOrg(graphene.Mutation):
             raise ResponseError(message="Request already exists")
 
         # Chunk 9.3 Step 4: enumerate wildcard 'organization#approve' admins via Keto.
-        from lingvodoc import keto_client
-        user_relations = keto_client.list_permissions_on_object('organization', keto_client.ALL)
+        from lingvodoc import keto_client, permissions
+        user_relations = permissions.list_permissions_on_object_dispatch('organization', keto_client.ALL)
         orgadmin_ids = sorted(
             uid for uid, rels in user_relations.items() if 'approve' in rels)
         if not orgadmin_ids:

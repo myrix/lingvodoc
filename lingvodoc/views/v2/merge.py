@@ -72,7 +72,7 @@ from lingvodoc.views.v2.utils import (
 )
 
 from lingvodoc.cache.caching import CACHE
-from lingvodoc import keto_client
+from lingvodoc import keto_client, permissions
 from lingvodoc.acl import check_dispatch as acl_check
 from lingvodoc.permissions import revoke_user_permission
 from lingvodoc.utils.creation import add_user_to_group
@@ -96,7 +96,7 @@ def _move_users_via_keto_enumeration(src_group, dst_group, base):
         src_obj = f"{src_group.subject_client_id}_{src_group.subject_object_id}"
     else:
         src_obj = str(src_group.subject_object_id)
-    user_relations = keto_client.list_permissions_on_object(base.subject, src_obj)
+    user_relations = permissions.list_permissions_on_object_dispatch(base.subject, src_obj)
     user_ids = [
         uid for uid, rels in user_relations.items() if base.action in rels]
     if not user_ids:

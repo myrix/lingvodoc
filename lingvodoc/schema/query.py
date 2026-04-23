@@ -1657,14 +1657,14 @@ class Query(graphene.ObjectType):
         # (non-deterministic since basegroup may have many Groups for
         # different subject_ids); we dedup by base.name here for the same
         # "any membership counts" semantics.
-        from lingvodoc import keto_client
+        from lingvodoc import keto_client, permissions
         rel_to_base = {
             (b.subject, b.action): b
             for b in DBSession.query(dbBaseGroup).all()}
 
         seen = set()
         user_groups = []
-        ns_obj_relations = keto_client.list_permissions_of_user(user.id)
+        ns_obj_relations = permissions.list_permissions_of_user_dispatch(user.id)
         for namespace, obj_relations in ns_obj_relations.items():
             for relations in obj_relations.values():
                 for relation in relations:
@@ -2250,7 +2250,7 @@ class Query(graphene.ObjectType):
                 # we can split into the dictionary-default and perspective-default
                 # buckets the dispatch logic uses; build (namespace, action) →
                 # BaseGroup index up front.
-                from lingvodoc import keto_client
+                from lingvodoc import keto_client, permissions
                 rel_to_base = {
                     (b.subject, b.action): b
                     for b in DBSession.query(dbBaseGroup).all()}
@@ -2258,7 +2258,7 @@ class Query(graphene.ObjectType):
                 dictstemp_set = set()
                 group_tuples = []
                 isadmin = False
-                ns_obj_relations = keto_client.list_permissions_of_user(user.id)
+                ns_obj_relations = permissions.list_permissions_of_user_dispatch(user.id)
                 for namespace, obj_relations in ns_obj_relations.items():
                     if isadmin:
                         break

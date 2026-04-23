@@ -1635,7 +1635,7 @@ class DictionaryPerspective(LingvodocObjectType):
         # list_permissions_on_object. See gql_dictionary.resolve_roles for
         # the shape rationale; this is the perspective_default counterpart.
         from lingvodoc.permissions import ROLE_CATALOG, ROLE_ID_TO_NAME
-        from lingvodoc import keto_client
+        from lingvodoc import keto_client, permissions
 
         obj = f"{client_id}_{object_id}"
         bases = DBSession.query(dbBaseGroup).filter_by(perspective_default=True).all()
@@ -1648,7 +1648,7 @@ class DictionaryPerspective(LingvodocObjectType):
             bases_by_ns[b.subject].append(b)
         for ns, ns_bases in bases_by_ns.items():
             actions_in_ns = {b.action for b in ns_bases}
-            user_relations = keto_client.list_permissions_on_object(ns, obj)
+            user_relations = permissions.list_permissions_on_object_dispatch(ns, obj)
             for user_id, relations in user_relations.items():
                 for rel in relations:
                     if rel not in actions_in_ns:
