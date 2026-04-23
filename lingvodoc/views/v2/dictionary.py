@@ -142,12 +142,18 @@ def create_dictionary(request):  # tested & in docs
         DBSession.add(dictionary)
         DBSession.flush()
         if not object_id:
-            for base in DBSession.query(BaseGroup).filter_by(dictionary_default=True):
-                new_group = Group(parent=base,
-                                  subject_object_id=dictionary.object_id, subject_client_id=dictionary.client_id)
-                add_user_to_group(user, new_group)
-                DBSession.add(new_group)
-                DBSession.flush()
+            # Chunk 11.5: encapsulated default-permissions-on-create, matching
+            # utils/creation.py:create_dbdictionary. Prior direct Group +
+            # add_user_to_group pattern was the suspected source of post-shadow
+            # drift on dictionaries created via REST (as opposed to GraphQL's
+            # CreateDictionary mutation, which went through utils/creation.py).
+            from lingvodoc.permissions import (
+                grant_default_permissions, DICTIONARY_DEFAULTS)
+            grant_default_permissions(
+                users=[user],
+                subject_id=(dictionary.client_id, dictionary.object_id),
+                defaults=DICTIONARY_DEFAULTS,
+            )
         request.response.status = HTTPOk.code
         return {'object_id': dictionary.object_id,
                 'client_id': dictionary.client_id}

@@ -111,15 +111,16 @@ def create_translationgist(request):
         translationgist = TranslationGist(client_id=client_id,object_id=object_id, type=type)
         DBSession.add(translationgist)
         DBSession.flush()
-        basegroups = list()
-        basegroups.append(DBSession.query(BaseGroup).filter_by(name="Can delete translationgist").first())
         if not object_id:
-            groups = []
-            for base in basegroups:
-                group = Group(subject_client_id=translationgist.client_id, subject_object_id=translationgist.object_id, parent=base)
-                groups += [group]
-            for group in groups:
-                add_user_to_group(user, group)
+            # Chunk 11.5: encapsulated default-permissions-on-create, matching
+            # schema/gql_translationgist.py:mutate.
+            from lingvodoc.permissions import (
+                grant_default_permissions, TRANSLATION_GIST_DEFAULTS)
+            grant_default_permissions(
+                users=[user],
+                subject_id=(translationgist.client_id, translationgist.object_id),
+                defaults=TRANSLATION_GIST_DEFAULTS,
+            )
         request.response.status = HTTPOk.code
         return {'object_id': translationgist.object_id,
                 'client_id': translationgist.client_id}
@@ -207,15 +208,15 @@ def create_translationatom(request):
             DBSession.add(translationatom)
             DBSession.flush()
             if not object_id:
-                basegroups = []
-                basegroups += [DBSession.query(BaseGroup).filter_by(name="Can edit translationatom").first()]
-                if not object_id:
-                    groups = []
-                    for base in basegroups:
-                        group = Group(subject_client_id=translationatom.client_id, subject_object_id=translationatom.object_id, parent=base)
-                        groups += [group]
-                    for group in groups:
-                        add_user_to_group(user, group)
+                # Chunk 11.5: encapsulated default-permissions-on-create,
+                # matching schema/gql_translationatom.py:mutate.
+                from lingvodoc.permissions import (
+                    grant_default_permissions, TRANSLATION_ATOM_DEFAULTS)
+                grant_default_permissions(
+                    users=[user],
+                    subject_id=(translationatom.client_id, translationatom.object_id),
+                    defaults=TRANSLATION_ATOM_DEFAULTS,
+                )
             request.response.status = HTTPOk.code
             return {'object_id': translationatom.object_id,
                     'client_id': translationatom.client_id}
