@@ -44,6 +44,7 @@ def main():
         Group,
         User,
         user_to_group_association,
+        user_to_organization_association,
     )
 
     # Sample users (must be active).
@@ -75,6 +76,19 @@ def main():
             else:
                 continue
             result[subj][obj].add(action)
+
+        # Also include user_to_organization_association — these mirror to
+        # `organization:<org_id>#members@User:<user_id>` Keto tuples (per
+        # migrate_to_keto's "+ 1 from org membership" handling). Walking
+        # only user_to_group_association would miss these and produce
+        # spurious divergences for the rare users with org memberships.
+        org_rows = (
+            DBSession.query(user_to_organization_association.c.organization_id)
+            .filter(user_to_organization_association.c.user_id == user_id)
+            .all())
+        for (org_id,) in org_rows:
+            result['organization'][str(org_id)].add('members')
+
         return {ns: {obj: sorted(a) for obj, a in objs.items()} for ns, objs in result.items()}
 
     def list_keto_for_user(user_id):
