@@ -111,14 +111,16 @@ def extract_entries(log_path):
         if ' | stack=' not in block:
             continue
         head, _, stack_part = block.partition(' | stack=')
-        # Statement / class info is in head between the entry marker and ' | '.
-        # We don't rigorously parse it — analyzer only needs the stack frames.
+        # Extract the SQL statement / class info from `head`. Format is
+        # "[keto-9.5] sql=<statement>" or "[keto-9.5] cls=<info>".
+        em = re.search(r'\[keto-9\.5\]\s+(?:sql|cls)=(.*?)$', head, re.DOTALL)
+        snippet = (em.group(1) if em else '').strip()
         # Extract frame lines from stack_part.
         frames = []
         for fm in FRAME_RE.finditer(stack_part):
             frames.append(fm.group(0).strip())
         if frames:
-            yield (kind, head.strip(), frames)
+            yield (kind, snippet, frames)
 
 
 def deepest_caller(frames):
@@ -168,59 +170,78 @@ def main():
     parser.add_argument(
         '--show-stacks', action='store_true',
         help='For each new caller, print one full stack trace example.')
+    parser.add_argument(
+        '--show-expected', action='store_true',
+        help='Also list caller sites in catalog-known files (default: hide; show only NEW).')
+    parser.add_argument(
+        '--sql-snippet-len', type=int, default=120,
+        help='Per-site SQL snippet length to show alongside file:line (default: 120).')
     args = parser.parse_args()
 
     known_files = load_catalog_known_files(args.catalog)
     print(f'[analyzer] loaded {len(known_files)} known file basenames from catalog'
           if args.catalog else '[analyzer] no catalog supplied; reporting all observed files')
 
-    # caller_site -> (hit_count, kind_set, sample_stack_lines, sample_file_path)
-    callers = collections.defaultdict(lambda: [0, set(), None, None])
+    # caller_site -> dict with hits, kinds, sample_stack, sample_full_path,
+    # sample_func, sample_snippet
+    callers = collections.defaultdict(lambda: {
+        'hits': 0, 'kinds': set(), 'stack': None,
+        'full_path': None, 'func': None, 'snippet': None,
+    })
     total_entries = 0
 
-    for kind, head, frames in extract_entries(args.log_path):
+    for kind, snippet, frames in extract_entries(args.log_path):
         total_entries += 1
         deepest = deepest_caller(frames)
         if deepest is None:
             continue
         file_path, line, func = deepest
-        # Key on (basename, line) — basename for catalog matching, line
-        # for distinguishing multiple sites within one file (rough; line
+        # Key on (basename, line). Basename for catalog matching; line
+        # for distinguishing multiple sites within one file (rough — line
         # numbers may have shifted since 7.9 but absolute matching isn't
-        # the goal — we want unique-call-site precision in the OBSERVED set).
+        # the goal; we want unique-call-site precision in the OBSERVED set).
         key = (basename(file_path), line)
-        callers[key][0] += 1
-        callers[key][1].add(kind)
-        if callers[key][2] is None:
-            callers[key][2] = frames
-            callers[key][3] = file_path
+        c = callers[key]
+        c['hits'] += 1
+        c['kinds'].add(kind)
+        if c['stack'] is None:
+            c['stack'] = frames
+            c['full_path'] = file_path
+            c['func'] = func
+            c['snippet'] = snippet
 
     print(f'[analyzer] processed {total_entries} [keto-9.5] entries → {len(callers)} unique caller sites')
 
-    # Subtract known FILES (not site-precise) from observed sites.
-    # A site is "new" if its file basename isn't in the catalog at all.
-    new_sites = [k for k in callers.keys() if k[0] not in known_files]
-    new_sites.sort()
+    new_sites = sorted(k for k in callers if k[0] not in known_files)
+    expected_sites = sorted(k for k in callers if k[0] in known_files)
 
-    # Sites whose file IS in the catalog: presumably already-known reader
-    # surface, but list them anyway as "expected" so the user can scan.
-    expected_sites = [k for k in callers.keys() if k[0] in known_files]
-    expected_sites.sort()
-
-    print(f'[analyzer] {len(expected_sites)} caller sites in EXPECTED files (catalog-known):')
-    for key in expected_sites:
-        hits, kinds, stack, full_path = callers[key]
-        print(f'  {full_path}:{key[1]}   hits={hits}  kinds={sorted(kinds)}')
-    print()
-
-    print(f'[analyzer] {len(new_sites)} caller sites in NEW files (NOT in 7.9 catalog):\n')
-    for key in new_sites:
-        hits, kinds, stack, full_path = callers[key]
-        print(f'  {full_path}:{key[1]}   hits={hits}  kinds={sorted(kinds)}')
-        if args.show_stacks and stack:
-            for frame in stack:
+    def emit_site(key):
+        c = callers[key]
+        # Compact one-line summary: file:line in func — hits N kinds=...
+        print(f'  {c["full_path"]}:{key[1]} in {c["func"]}()  '
+              f'hits={c["hits"]}  kinds={sorted(c["kinds"])}')
+        # SQL/class snippet
+        snippet = (c['snippet'] or '').replace('\n', ' ')
+        if snippet:
+            trunc = snippet[:args.sql_snippet_len]
+            ellipsis = '...' if len(snippet) > args.sql_snippet_len else ''
+            print(f'      sample: {trunc}{ellipsis}')
+        if args.show_stacks and c['stack']:
+            for frame in c['stack']:
                 print(f'      {frame}')
             print()
+
+    if args.show_expected:
+        print(f'\n[analyzer] {len(expected_sites)} caller sites in EXPECTED files (catalog-known):')
+        for key in expected_sites:
+            emit_site(key)
+    else:
+        print(f'\n[analyzer] {len(expected_sites)} caller sites in EXPECTED files (catalog-known) — '
+              f'use --show-expected to list')
+
+    print(f'\n[analyzer] {len(new_sites)} caller sites in NEW files (NOT in 7.9 catalog):\n')
+    for key in new_sites:
+        emit_site(key)
 
     return 0 if not new_sites else 1
 
