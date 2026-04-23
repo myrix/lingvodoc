@@ -69,6 +69,10 @@ def main():
         Organization,
         User,
     )
+    # Chunk 9.5 — opt out of poison_log: this procedure invokes check_direct
+    # which reads legacy tables. No-op if poison_log is not installed.
+    from lingvodoc.scripts import poison_log
+    poison_log.disable()
 
     # Pre-build sample pools for subject_id generation.
     log.info('[keto-verify-F] building sample pools...')

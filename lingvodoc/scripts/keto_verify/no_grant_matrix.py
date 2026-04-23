@@ -51,6 +51,10 @@ def main():
         User,
         user_to_group_association,
     )
+    # Chunk 9.5 — opt out of poison_log: this procedure invokes check_direct
+    # which reads legacy tables. No-op if poison_log is not installed.
+    from lingvodoc.scripts import poison_log
+    poison_log.disable()
 
     # Sample active perspectives (any state is fine; we're testing no-grant probes).
     persp_ids = [

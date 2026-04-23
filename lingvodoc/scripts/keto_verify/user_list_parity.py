@@ -46,6 +46,11 @@ def main():
         user_to_group_association,
         user_to_organization_association,
     )
+    # Chunk 9.5 — opt out of poison_log: this procedure LEGITIMATELY reads
+    # legacy tables as the SQL-side of parity check. No-op if poison_log
+    # is not installed.
+    from lingvodoc.scripts import poison_log
+    poison_log.disable()
 
     # Sample users (must be active).
     users = [uid for (uid,) in

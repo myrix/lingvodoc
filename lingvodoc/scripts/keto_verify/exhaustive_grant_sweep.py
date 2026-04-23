@@ -51,6 +51,11 @@ def main():
         Group,
         user_to_group_association,
     )
+    # Chunk 9.5 — opt out of poison_log: this procedure LEGITIMATELY reads
+    # legacy tables as the SQL-side of parity check. No-op if poison_log
+    # is not installed (default).
+    from lingvodoc.scripts import poison_log
+    poison_log.disable()
 
     def check_tuple_exists(subject, override, cid, oid, user_id):
         """Raw check: does the exact Keto tuple for this grant exist?

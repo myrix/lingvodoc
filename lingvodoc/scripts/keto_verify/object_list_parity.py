@@ -56,6 +56,11 @@ def main():
 
     from lingvodoc import keto_client
     from lingvodoc.models import BaseGroup, DBSession, Group, user_to_group_association
+    # Chunk 9.5 — opt out of poison_log: this procedure LEGITIMATELY reads
+    # legacy tables as the SQL-side of parity check. No-op if poison_log
+    # is not installed.
+    from lingvodoc.scripts import poison_log
+    poison_log.disable()
 
     namespaces = args.namespaces.split(',') if args.namespaces else COMPOUND_NAMESPACES
     samples_per_ns = max(1, args.samples // len(namespaces))

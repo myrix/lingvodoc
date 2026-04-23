@@ -931,8 +931,9 @@ def main(global_config, **settings):
 
     # Keto permission-service endpoints (optional — falls back to localhost
     # defaults baked into lingvodoc.keto_client if the section is absent).
-    # The [keto] section also carries acl-level flags (shadow_mode, enabled);
-    # split them off before passing endpoint-only kwargs to keto_client.
+    # The [keto] section also carries acl-level flags (shadow_mode, enabled)
+    # and the Chunk 9.5 poison_log flag (log_legacy_table_access); split
+    # them off before passing endpoint-only kwargs to keto_client.
     if parser.has_section('keto'):
         from lingvodoc import acl, keto_client
         keto_section = dict(parser.items('keto'))
@@ -940,9 +941,18 @@ def main(global_config, **settings):
         for key in ('shadow_mode', 'enabled'):
             if key in keto_section:
                 acl_kwargs[key] = keto_section.pop(key)
+        # Chunk 9.5 — install legacy-table-access logging hooks if requested.
+        # See lingvodoc/scripts/poison_log.py for what gets logged.
+        log_legacy = keto_section.pop('log_legacy_table_access', None)
         keto_client.configure(**keto_section)
         if acl_kwargs:
             acl.configure(**acl_kwargs)
+        if log_legacy is not None:
+            if isinstance(log_legacy, str):
+                log_legacy = log_legacy.strip().lower() in ('true', '1', 'yes', 'on')
+            if log_legacy:
+                from lingvodoc.scripts import poison_log
+                poison_log.install()
 
     # Getting SMTP account settings.
 

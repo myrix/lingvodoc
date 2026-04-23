@@ -116,6 +116,13 @@ def main():
         user_to_group_association,
         user_to_organization_association,
     )
+    # Chunk 9.5 — this script LEGITIMATELY reads legacy permission tables
+    # as the migration source. Opt out of poison_log so its expected
+    # accesses don't drown the signal from real unmigrated readers when
+    # log_legacy_table_access is enabled in the running ini. No-op if
+    # poison_log is not installed (default).
+    from lingvodoc.scripts import poison_log
+    poison_log.disable()
 
     # -------- Pre-flight: check / clear existing Keto state --------
 
