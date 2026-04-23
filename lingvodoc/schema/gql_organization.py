@@ -158,14 +158,15 @@ class CreateOrganization(graphene.Mutation):
         DBSession.add(dborganization)
         DBSession.flush()
 
-        # Organization creator can edit it.
-
-        base = DBSession.query(dbBaseGroup).filter_by(name = 'Can edit organization').first()
-        group = dbGroup(parent = base, subject_object_id = dborganization.id)
-        add_user_to_group(user, group)
-
-        DBSession.add(group)
-        DBSession.flush()
+        # Organization creator can edit it. Chunk 11.5: encapsulated via
+        # grant_default_permissions + ORGANIZATION_DEFAULTS constant.
+        from lingvodoc.permissions import (
+            grant_default_permissions, ORGANIZATION_DEFAULTS)
+        grant_default_permissions(
+            users=[user],
+            subject_id=dborganization.id,
+            defaults=ORGANIZATION_DEFAULTS,
+        )
 
         organization = Organization(id = dborganization.id)
         organization.dbObject = dborganization

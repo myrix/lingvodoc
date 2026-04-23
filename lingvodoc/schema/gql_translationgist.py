@@ -134,16 +134,15 @@ class CreateTranslationGist(graphene.Mutation):
         dbtranslationgist = dbTranslationGist(client_id=client_id, object_id=object_id, type=type)
         DBSession.add(dbtranslationgist)
         DBSession.flush()
-        basegroups = list()
-        basegroups.append(DBSession.query(dbBaseGroup).filter_by(name="Can delete translationgist").first())
         if not object_id:
-            groups = []
-            for base in basegroups:
-                group = dbGroup(subject_client_id=dbtranslationgist.client_id, subject_object_id=dbtranslationgist.object_id,
-                              parent=base)
-                groups += [group]
-            for group in groups:
-                add_user_to_group(user, group)
+            # Chunk 11.5: encapsulated default-permissions-on-create.
+            from lingvodoc.permissions import (
+                grant_default_permissions, TRANSLATION_GIST_DEFAULTS)
+            grant_default_permissions(
+                users=[user],
+                subject_id=(dbtranslationgist.client_id, dbtranslationgist.object_id),
+                defaults=TRANSLATION_GIST_DEFAULTS,
+            )
 
         translationgist = TranslationGist(id=[dbtranslationgist.client_id, dbtranslationgist.object_id])
         translationgist.dbObject = dbtranslationgist

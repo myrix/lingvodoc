@@ -85,17 +85,20 @@ def new_user(login, name, email, password, year, month, day):
 
     DBSession.add(new_user)
 
-    basegroups = []
-    basegroups += [DBSession.query(BaseGroup).filter_by(name="Can create dictionaries").first()]
-    basegroups += [DBSession.query(BaseGroup).filter_by(name="Can create languages").first()]
-    basegroups += [DBSession.query(BaseGroup).filter_by(name="Can create translation strings").first()]
-
-    groups = []
-    for base in basegroups:
-        groups += [DBSession.query(Group).filter_by(subject_override=True, base_group_id=base.id).first()]
-
-    for group in groups:
-        add_user_to_group(new_user, group)
+    # Chunk 11.5: encapsulated wildcard-grants for new user. The three
+    # grants ("Can create dictionaries/languages/translation strings") are
+    # subject_override=True wildcards on the respective namespaces —
+    # Keto tuple object is '__all__'. grant_default_permissions with
+    # subject_override=True handles this shape identically to per-object
+    # grants otherwise.
+    from lingvodoc.permissions import (
+        grant_default_permissions, NEW_USER_WILDCARDS)
+    grant_default_permissions(
+        users=[new_user],
+        subject_id=None,
+        defaults=NEW_USER_WILDCARDS,
+        subject_override=True,
+    )
 
     DBSession.flush()
 

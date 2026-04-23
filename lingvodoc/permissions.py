@@ -762,7 +762,7 @@ def list_permissions_of_user_dispatch(user_id):
 # ---------------------------------------------------------------------
 
 
-def grant_default_permissions(users, subject_id, defaults):
+def grant_default_permissions(users, subject_id, defaults, subject_override=False):
     """Grant each (namespace, action) in `defaults` to each user in
     `users` for the given `subject_id`. Routes per-call through
     grant_dispatch with dedup=True.
@@ -770,9 +770,13 @@ def grant_default_permissions(users, subject_id, defaults):
     Args:
         users: iterable of User instances (deduped by caller if needed).
         subject_id: tuple (cid, oid) or int for single-int, or None for
-            wildcard.
+            wildcard (subject_override=True mode).
         defaults: iterable of (namespace, action) tuples. Each pair must
             correspond to a BaseGroup row; looked up via (subject, action).
+        subject_override: True for wildcard grants (the Keto tuple object
+            becomes '__all__' instead of a specific encoded object). Used
+            for the user-signup wildcard grants (NEW_USER_WILDCARDS);
+            per-object creations pass subject_override=False (default).
 
     For each (user, namespace, action) triple, looks up the BaseGroup
     by (subject=namespace, action=action) and calls grant_dispatch with
@@ -804,7 +808,12 @@ def grant_default_permissions(users, subject_id, defaults):
 
     for user in users:
         for (namespace, action), bg in basegroups_by_pair.items():
-            grant_dispatch(user, bg, subject_id=subject_id, dedup=True)
+            grant_dispatch(
+                user, bg,
+                subject_id=subject_id,
+                subject_override=subject_override,
+                dedup=True,
+            )
 
 
 # ---------------------------------------------------------------------
@@ -850,6 +859,45 @@ DICTIONARY_DEFAULTS = (
     ('dictionary_status', 'edit'),
     ('merge', 'create'),
     ('perspective', 'create'),
+)
+
+# create_dblanguage: grants editor/deleter on the new language to creator.
+# Derived from the `filter_by(name="Can edit/delete languages")` lookups
+# previously hard-coded in `utils/creation.py:create_dblanguage`.
+LANGUAGE_DEFAULTS = (
+    ('language', 'edit'),
+    ('language', 'delete'),
+)
+
+# create_gists_with_atoms / gql_translationatom.mutate: on a new
+# translationatom, grant editor to creator. Derived from the
+# `filter_by(name="Can edit translationatom")` lookup.
+TRANSLATION_ATOM_DEFAULTS = (
+    ('translations', 'edit'),
+)
+
+# gql_translationgist.mutate: on a new translationgist, grant deleter to creator.
+# Derived from the `filter_by(name="Can delete translationgist")` lookup.
+TRANSLATION_GIST_DEFAULTS = (
+    ('translations', 'delete'),
+)
+
+# gql_organization.mutate: on a new organization, grant editor to creator.
+# Derived from the `filter_by(name='Can edit organization')` lookup.
+ORGANIZATION_DEFAULTS = (
+    ('organization', 'edit'),
+)
+
+# user_and_login.new_user: on signup, grant wildcard (subject_override=True)
+# create-permissions to the new user. These are NOT per-object grants — the
+# subject_id is None and subject_override=True, producing Keto tuples of the
+# shape `<namespace>:__all__#create@User:<id>`. Derived from the three
+# filter_by(name=...) lookups ("Can create dictionaries" / "Can create
+# languages" / "Can create translation strings").
+NEW_USER_WILDCARDS = (
+    ('dictionary', 'create'),
+    ('language', 'create'),
+    ('translation_string', 'create'),
 )
 
 

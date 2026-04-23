@@ -147,18 +147,14 @@ class CreateTranslationAtom(graphene.Mutation):
             caching.CACHE.rem(key)
 
             if not object_id:
-
-                basegroups = []
-                basegroups += [DBSession.query(dbBaseGroup).filter_by(name="Can edit translationatom").first()]
-
-                groups = []
-                for base in basegroups:
-                    group = dbGroup(subject_client_id=dbtranslationatom.client_id,
-                                    subject_object_id=dbtranslationatom.object_id,
-                                    parent=base)
-                    groups += [group]
-                for group in groups:
-                    add_user_to_group(user, group)
+                # Chunk 11.5: encapsulated default-permissions-on-create.
+                from lingvodoc.permissions import (
+                    grant_default_permissions, TRANSLATION_ATOM_DEFAULTS)
+                grant_default_permissions(
+                    users=[user],
+                    subject_id=(dbtranslationatom.client_id, dbtranslationatom.object_id),
+                    defaults=TRANSLATION_ATOM_DEFAULTS,
+                )
 
             return dbtranslationatom
 

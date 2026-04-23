@@ -369,16 +369,13 @@ def create_dblanguage(
 
     user = Client.get(client_id).user
 
-    basegroups = []
-    basegroups += [DBSession.query(BaseGroup).filter_by(name="Can edit languages").first()]
-    basegroups += [DBSession.query(BaseGroup).filter_by(name="Can delete languages").first()]
-
-    groups = []
-    for base in basegroups:
-        group = Group(subject_id=dblanguage.id, parent=base)
-        groups += [group]
-    for group in groups:
-        add_user_to_group(user, group)
+    # Chunk 11.5: encapsulated default-permissions-on-create.
+    from lingvodoc.permissions import grant_default_permissions, LANGUAGE_DEFAULTS
+    grant_default_permissions(
+        users=[user],
+        subject_id=dblanguage.id,
+        defaults=LANGUAGE_DEFAULTS,
+    )
 
     DBSession.flush()
     return dblanguage
@@ -821,17 +818,14 @@ def create_gists_with_atoms(translation_atoms, translation_gist_id, ids, gist_ty
                     DBSession.add(dbtranslationatom)
                     DBSession.flush()
                     if not object_id:
-                        basegroups = []
-                        basegroups += [DBSession.query(BaseGroup).filter_by(name="Can edit translationatom").first()]
-                        if not object_id:
-                            groups = []
-                            for base in basegroups:
-                                group = Group(subject_client_id=dbtranslationatom.client_id,
-                                                subject_object_id=dbtranslationatom.object_id,
-                                                parent=base)
-                                groups += [group]
-                            for group in groups:
-                                add_user_to_group(user, group)
+                        # Chunk 11.5: encapsulated default-permissions-on-create.
+                        from lingvodoc.permissions import (
+                            grant_default_permissions, TRANSLATION_ATOM_DEFAULTS)
+                        grant_default_permissions(
+                            users=[user],
+                            subject_id=(dbtranslationatom.client_id, dbtranslationatom.object_id),
+                            defaults=TRANSLATION_ATOM_DEFAULTS,
+                        )
                 else:
                     raise ResponseError(message="locale_id and content args not found")
         return translation_gist_id
