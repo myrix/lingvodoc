@@ -202,28 +202,82 @@ def deepest_caller(frames):
     return None
 
 
-def load_catalog_known_files(catalog_path):
-    """Extract Python file basenames mentioned in the catalog.
+def load_catalog_known_sites(catalog_path):
+    """Parse catalog.md to extract known (basename, symbol) pairs.
 
-    Catalog references are typically `acl.py:89` or `lingvodoc/acl.py`
-    style. Line numbers in 7.9 are snapshot-time and may have shifted
-    in current source, so matching on basename only is more robust:
-    the diff question becomes "did 7.9 know about THIS FILE at all?"
-    rather than "did 7.9 know about THIS LINE?" — coarser but resilient.
+    Catalog structure (Round-N Chunk 7.9 format):
 
-    Returns a set of basenames (e.g. {'acl.py', 'gql_dictionary.py', ...}).
+        ### In `lingvodoc/utils/creation.py`
+
+        | Symbol | Line | Refs | Propagative |
+        |---|---|---:|---|
+        | `add_user_to_group` | `:74` | 41 (in 14 files) | Y — primary grant helper |
+        | `edit_role` | `:873` | ... |
+
+    Returns a set of (basename, symbol) tuples — e.g.
+    {('creation.py', 'add_user_to_group'), ('creation.py', 'edit_role'), ...}.
+
+    Filtering by (basename, symbol) is stricter than basename-only: a
+    file can be in the catalog for some cataloged symbols (`add_user_to_group`)
+    while still hosting non-cataloged writer sites (`create_dbdictionary` —
+    found post-Phase-4a via Chunk 11 shadow window). Basename-only filter
+    suppresses the latter; (basename, symbol) filter surfaces it.
+
+    Class methods in the catalog (e.g. `Context.acl_check`) are stored by
+    their last dotted component (`acl_check`) because the analyzer's
+    deepest-frame heuristic reports bare function names, not dotted paths.
+    Minor collision risk (two classes with same method name in one file)
+    accepted; not observed in the current catalog.
     """
     if catalog_path is None:
         return set()
     with open(catalog_path) as f:
         text = f.read()
-    files = set()
-    # Match any *.py basename token, no anchoring. Catalog format varies
-    # ('acl.py:89' inline, 'lingvodoc/acl.py' in tables, '`acl.py`' in
-    # backticks). Just grab the basename token wherever it appears.
-    for m in re.finditer(r'(\w+\.py)\b', text):
-        files.add(m.group(1))
-    return files
+
+    sites = set()
+    current_files = None
+
+    # Match "### In `path/file.py`" or "### In path/file.py" (with or
+    # without backticks). Multiple .py tokens (e.g. "gql_basegroup.py +
+    # gql_group.py") are both captured.
+    header_re = re.compile(r'^###\s+In\s+(.+)$')
+    any_heading_re = re.compile(r'^###\s')
+    # Table-row first-column symbol: "| `symbol` | ..." or "| symbol | ...".
+    # Excludes separator rows ("|---|---|") and header row ("| Symbol |").
+    row_re = re.compile(r'^\|\s*`?([A-Za-z_][A-Za-z_0-9.]*)`?\s*\|')
+
+    for raw_line in text.split('\n'):
+        line = raw_line.rstrip()
+
+        # Section transition handling
+        m_any = any_heading_re.match(line)
+        if m_any:
+            m_in = header_re.match(line)
+            if m_in:
+                # Extract all basenames in the header (handles "X.py + Y.py")
+                current_files = [basename(p) for p in re.findall(r'[\w/]+\.py', m_in.group(1))]
+            else:
+                current_files = None
+            continue
+
+        if current_files is None:
+            continue
+
+        m_row = row_re.match(line)
+        if not m_row:
+            continue
+
+        symbol = m_row.group(1)
+        if symbol in ('Symbol',):  # header row
+            continue
+
+        # For class-qualified symbols ("Context.acl_check"), take last
+        # dotted component (frame.func is the bare method name).
+        last = symbol.rsplit('.', 1)[-1]
+        for bn in current_files:
+            sites.add((bn, last))
+
+    return sites
 
 
 def main():
@@ -240,15 +294,20 @@ def main():
         help='For each new caller, print one full stack trace example.')
     parser.add_argument(
         '--show-expected', action='store_true',
-        help='Also list caller sites in catalog-known files (default: hide; show only NEW).')
+        help='Also list caller sites matching a catalog-known (file, symbol) pair (default: hide; show only NEW).')
     parser.add_argument(
         '--sql-snippet-len', type=int, default=120,
         help='Per-site SQL snippet length to show alongside file:line (default: 120).')
     args = parser.parse_args()
 
-    known_files = load_catalog_known_files(args.catalog)
-    print(f'[analyzer] loaded {len(known_files)} known file basenames from catalog'
-          if args.catalog else '[analyzer] no catalog supplied; reporting all observed files')
+    known_sites = load_catalog_known_sites(args.catalog)
+    # Also compute the set of files the catalog knows at all, for a
+    # looser diagnostic message distinguishing "file has some cataloged
+    # symbols but this one isn't among them" from "file not catalog at all".
+    known_files = {bn for (bn, _sym) in known_sites}
+    print(f'[analyzer] loaded {len(known_sites)} (file, symbol) pairs from catalog '
+          f'across {len(known_files)} files'
+          if args.catalog else '[analyzer] no catalog supplied; reporting all observed sites')
 
     # caller_site -> dict with hits, kinds, sample_stack, sample_full_path,
     # sample_func, sample_snippet
@@ -280,8 +339,17 @@ def main():
 
     print(f'[analyzer] processed {total_entries} [keto-9.5] entries → {len(callers)} unique caller sites')
 
-    new_sites = sorted(k for k in callers if k[0] not in known_files)
-    expected_sites = sorted(k for k in callers if k[0] in known_files)
+    # Filter by (basename, symbol). A site goes to NEW unless the catalog
+    # explicitly lists this file+symbol pair. If the file is in catalog but
+    # for a different symbol, the new site still surfaces (the post-shadow
+    # Chunk 11 finding — catalog had creation.py for `add_user_to_group` but
+    # `create_dbdictionary` writers were invisible under basename-only match).
+    def is_known(k):
+        c = callers[k]
+        return (k[0], c['func']) in known_sites
+
+    new_sites = sorted(k for k in callers if not is_known(k))
+    expected_sites = sorted(k for k in callers if is_known(k))
 
     def emit_site(key):
         c = callers[key]
@@ -307,15 +375,21 @@ def main():
             print()
 
     if args.show_expected:
-        print(f'\n[analyzer] {len(expected_sites)} caller sites in EXPECTED files (catalog-known):')
+        print(f'\n[analyzer] {len(expected_sites)} EXPECTED caller sites (file+symbol in catalog):')
         for key in expected_sites:
             emit_site(key)
     else:
-        print(f'\n[analyzer] {len(expected_sites)} caller sites in EXPECTED files (catalog-known) — '
+        print(f'\n[analyzer] {len(expected_sites)} EXPECTED caller sites (file+symbol in catalog) — '
               f'use --show-expected to list')
 
-    print(f'\n[analyzer] {len(new_sites)} caller sites in NEW files (NOT in 7.9 catalog):\n')
+    print(f'\n[analyzer] {len(new_sites)} NEW caller sites (file+symbol NOT in 7.9 catalog):\n')
     for key in new_sites:
+        c = callers[key]
+        # Diagnostic: show whether basename alone was in catalog (= the
+        # pre-fix looser match) to distinguish "file never cataloged" from
+        # "file partially cataloged, this symbol missed".
+        if key[0] in known_files:
+            print(f'  [file basename in catalog but symbol `{c["func"]}` not among cataloged symbols]')
         emit_site(key)
 
     return 0 if not new_sites else 1
