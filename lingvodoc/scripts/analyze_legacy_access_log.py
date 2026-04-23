@@ -57,7 +57,21 @@ DEFAULT_EXCLUDES = [
     re.compile(r'<frozen importlib'),
     re.compile(r'/runpy\.py'),
     re.compile(r'/threading\.py'),
+    # Generated-code frames from runtime exec/compile (notably SQLAlchemy's
+    # generated cache-key dispatchers and event listener wrappers). These
+    # appear as <string>:N or <generated>:N — never an actionable caller.
+    re.compile(r'^<.*>$'),
 ]
+
+
+def basename(file_path):
+    """Extract the basename for catalog comparison.
+
+    Catalog references are usually `acl.py:89` style (no directory).
+    Stack frames give absolute paths like /tmp/lingvodoc-exp/lingvodoc/acl.py.
+    Normalize both to bare filename for matching.
+    """
+    return file_path.rsplit('/', 1)[-1]
 
 
 def is_excluded(file_path):
@@ -111,20 +125,28 @@ def deepest_caller(frames):
     return None
 
 
-def load_catalog_known_sites(catalog_path):
-    """Extract `path/to/file.py:NNN` references from the catalog.
+def load_catalog_known_files(catalog_path):
+    """Extract Python file basenames mentioned in the catalog.
 
-    Returns a set of `(file_path, line)` tuples. Loose match —
-    catalog_path is markdown so we just regex for filename:line patterns.
+    Catalog references are typically `acl.py:89` or `lingvodoc/acl.py`
+    style. Line numbers in 7.9 are snapshot-time and may have shifted
+    in current source, so matching on basename only is more robust:
+    the diff question becomes "did 7.9 know about THIS FILE at all?"
+    rather than "did 7.9 know about THIS LINE?" — coarser but resilient.
+
+    Returns a set of basenames (e.g. {'acl.py', 'gql_dictionary.py', ...}).
     """
     if catalog_path is None:
         return set()
     with open(catalog_path) as f:
         text = f.read()
-    sites = set()
-    for m in re.finditer(r'(\S+\.py):(\d+)', text):
-        sites.add((m.group(1), int(m.group(2))))
-    return sites
+    files = set()
+    # Match any *.py basename token, no anchoring. Catalog format varies
+    # ('acl.py:89' inline, 'lingvodoc/acl.py' in tables, '`acl.py`' in
+    # backticks). Just grab the basename token wherever it appears.
+    for m in re.finditer(r'(\w+\.py)\b', text):
+        files.add(m.group(1))
+    return files
 
 
 def main():
@@ -141,12 +163,12 @@ def main():
         help='For each new caller, print one full stack trace example.')
     args = parser.parse_args()
 
-    known_sites = load_catalog_known_sites(args.catalog)
-    print(f'[analyzer] loaded {len(known_sites)} known sites from catalog'
-          if args.catalog else '[analyzer] no catalog supplied; reporting all observed sites')
+    known_files = load_catalog_known_files(args.catalog)
+    print(f'[analyzer] loaded {len(known_files)} known file basenames from catalog'
+          if args.catalog else '[analyzer] no catalog supplied; reporting all observed files')
 
-    # caller_site -> (hit_count, kind_set, sample_stack_lines)
-    callers = collections.defaultdict(lambda: [0, set(), None])
+    # caller_site -> (hit_count, kind_set, sample_stack_lines, sample_file_path)
+    callers = collections.defaultdict(lambda: [0, set(), None, None])
     total_entries = 0
 
     for kind, head, frames in extract_entries(args.log_path):
@@ -155,22 +177,39 @@ def main():
         if deepest is None:
             continue
         file_path, line, func = deepest
-        key = (file_path, line)
+        # Key on (basename, line) — basename for catalog matching, line
+        # for distinguishing multiple sites within one file (rough; line
+        # numbers may have shifted since 7.9 but absolute matching isn't
+        # the goal — we want unique-call-site precision in the OBSERVED set).
+        key = (basename(file_path), line)
         callers[key][0] += 1
         callers[key][1].add(kind)
         if callers[key][2] is None:
             callers[key][2] = frames
+            callers[key][3] = file_path
 
     print(f'[analyzer] processed {total_entries} [keto-9.5] entries → {len(callers)} unique caller sites')
 
-    # Subtract known from observed.
-    new_sites = sorted(set(callers.keys()) - known_sites,
-                       key=lambda x: (x[0], x[1]))
-    print(f'[analyzer] {len(new_sites)} NEW caller sites (not in 7.9 catalog):\n')
+    # Subtract known FILES (not site-precise) from observed sites.
+    # A site is "new" if its file basename isn't in the catalog at all.
+    new_sites = [k for k in callers.keys() if k[0] not in known_files]
+    new_sites.sort()
 
+    # Sites whose file IS in the catalog: presumably already-known reader
+    # surface, but list them anyway as "expected" so the user can scan.
+    expected_sites = [k for k in callers.keys() if k[0] in known_files]
+    expected_sites.sort()
+
+    print(f'[analyzer] {len(expected_sites)} caller sites in EXPECTED files (catalog-known):')
+    for key in expected_sites:
+        hits, kinds, stack, full_path = callers[key]
+        print(f'  {full_path}:{key[1]}   hits={hits}  kinds={sorted(kinds)}')
+    print()
+
+    print(f'[analyzer] {len(new_sites)} caller sites in NEW files (NOT in 7.9 catalog):\n')
     for key in new_sites:
-        hits, kinds, stack = callers[key]
-        print(f'  {key[0]}:{key[1]}   hits={hits}  kinds={sorted(kinds)}')
+        hits, kinds, stack, full_path = callers[key]
+        print(f'  {full_path}:{key[1]}   hits={hits}  kinds={sorted(kinds)}')
         if args.show_stacks and stack:
             for frame in stack:
                 print(f'      {frame}')
