@@ -567,15 +567,14 @@ def convert_five_tiers(
             dictionary_id = dictionary.id
 
             attached_users = get_attached_users(language_id)
-            for base in DBSession.query(BaseGroup).filter_by(dictionary_default = True):
-                new_group = (
-                    Group(
-                        parent=base,
-                        subject_client_id=dictionary_id[0],
-                        subject_object_id=dictionary_id[1]))
-
-                new_group.users = uniq_list(new_group.users + attached_users + [user])
-                DBSession.add(new_group)
+            # Chunk 11.5: encapsulated default-permissions-on-create.
+            from lingvodoc.permissions import (
+                grant_default_permissions, DICTIONARY_DEFAULTS)
+            grant_default_permissions(
+                users=uniq_list(attached_users + [user]),
+                subject_id=(dictionary_id[0], dictionary_id[1]),
+                defaults=DICTIONARY_DEFAULTS,
+            )
 
         owner_client = DBSession.query(Client).filter_by(id=dictionary.client_id).first()
         owner = owner_client.user
@@ -869,13 +868,16 @@ def convert_five_tiers(
                     new_objecttoc = True))
 
             DBSession.add(perspective)
+            DBSession.flush()
 
-            for base in DBSession.query(BaseGroup).filter_by(perspective_default=True):
-                new_group = Group(parent=base,
-                                  subject_object_id=perspective.object_id,
-                                  subject_client_id=perspective.client_id)
-                new_group.users = uniq_list(new_group.users + attached_users + [user, owner])
-                DBSession.add(new_group)
+            # Chunk 11.5: encapsulated default-permissions-on-create.
+            from lingvodoc.permissions import (
+                grant_default_permissions, PERSPECTIVE_DEFAULTS)
+            grant_default_permissions(
+                users=uniq_list(attached_users + [user, owner]),
+                subject_id=(perspective.client_id, perspective.object_id),
+                defaults=PERSPECTIVE_DEFAULTS,
+            )
 
             return perspective
 

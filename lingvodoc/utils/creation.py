@@ -793,17 +793,15 @@ def create_gists_with_atoms(translation_atoms, translation_gist_id, ids, gist_ty
                 translation_gist_id = [translation_gist_client_id, translation_gist_object_id]
             else:
                 translation_gist_client_id, translation_gist_object_id = translation_gist_id
-            basegroups = list()
-            basegroups.append(DBSession.query(BaseGroup).filter_by(name="Can delete translationgist").first())
             if not object_id:
-                groups = []
-                for base in basegroups:
-                    group = Group(subject_client_id=translation_gist_client_id,
-                                  subject_object_id=translation_gist_object_id,
-                                  parent=base)
-                    groups += [group]
-                for group in groups:
-                    add_user_to_group(user, group)
+                # Chunk 11.5: encapsulated default-permissions-on-create.
+                from lingvodoc.permissions import (
+                    grant_default_permissions, TRANSLATION_GIST_DEFAULTS)
+                grant_default_permissions(
+                    users=[user],
+                    subject_id=(translation_gist_client_id, translation_gist_object_id),
+                    defaults=TRANSLATION_GIST_DEFAULTS,
+                )
 
             for atom_dict in translation_atoms:
                 if "locale_id" in atom_dict and "content" in atom_dict:

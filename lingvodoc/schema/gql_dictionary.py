@@ -753,30 +753,28 @@ class Dictionary(LingvodocObjectType):  # tested
         # We collect per-namespace tuples on the same object then map
         # relation names (subject_action) back to basegroup ids.
         obj = f"{client_id}_{object_id}"
-        # Build the relation_name → basegroup_id reverse map limited to
-        # dictionary_default basegroups (so we ignore any namespace tuples
-        # that happen to hit this object but aren't dictionary-default).
-        bases = DBSession.query(dbBaseGroup).filter_by(dictionary_default=True).all()
-        rel_to_base = {f"{b.subject}_{b.action}": b for b in bases}
+        # Chunk 11.5: build the role map from DICTIONARY_DEFAULTS + ROLE_CATALOG
+        # constants instead of querying BaseGroup.filter_by(dictionary_default=True).
+        # Post-Chunk-12 the BaseGroup table disappears; this code path is then
+        # fully Keto-plus-constants and needs no further change.
+        from lingvodoc.permissions import DICTIONARY_DEFAULTS
+        defaults_by_ns = defaultdict(set)
+        for ns, action in DICTIONARY_DEFAULTS:
+            defaults_by_ns[ns].add(action)
 
         roles_users_ids = defaultdict(list)
         roles_users_names = defaultdict(list)
-        # Group basegroups by namespace, query Keto once per namespace.
-        bases_by_ns = defaultdict(list)
-        for b in bases:
-            bases_by_ns[b.subject].append(b)
-        for ns, ns_bases in bases_by_ns.items():
-            actions_in_ns = {b.action for b in ns_bases}
+        for ns, actions_in_ns in defaults_by_ns.items():
             user_relations = permissions.list_permissions_on_object_dispatch(ns, obj)
             for user_id, relations in user_relations.items():
                 for rel in relations:
                     if rel not in actions_in_ns:
                         continue
-                    base = rel_to_base.get(f"{ns}_{rel}")
-                    if base is None:
+                    basegroup_id = ROLE_CATALOG.get(f"{ns}_{rel}")
+                    if basegroup_id is None:
                         continue
-                    roles_users_ids[user_id].append(base.id)
-                    role_name = ROLE_ID_TO_NAME.get(base.id)
+                    roles_users_ids[user_id].append(basegroup_id)
+                    role_name = ROLE_ID_TO_NAME.get(basegroup_id)
                     if role_name is not None:
                         roles_users_names[user_id].append(role_name)
 
@@ -1388,17 +1386,14 @@ mutation up{
             DBSession.add(dbtranslationatom)
             DBSession.flush()
             if not object_id:
-                basegroups = []
-                basegroups += [DBSession.query(dbBaseGroup).filter_by(name="Can edit translationatom").first()]
-                if not object_id:
-                    groups = []
-                    for base in basegroups:
-                        group = dbGroup(subject_client_id=dbtranslationatom.client_id,
-                                        subject_object_id=dbtranslationatom.object_id,
-                                        parent=base)
-                        groups += [group]
-                    for group in groups:
-                        add_user_to_group(user, group)
+                # Chunk 11.5: encapsulated default-permissions-on-create.
+                from lingvodoc.permissions import (
+                    grant_default_permissions, TRANSLATION_ATOM_DEFAULTS)
+                grant_default_permissions(
+                    users=[user],
+                    subject_id=(dbtranslationatom.client_id, dbtranslationatom.object_id),
+                    defaults=TRANSLATION_ATOM_DEFAULTS,
+                )
 
         dictionary = Dictionary(id=[dbdictionary.client_id, dbdictionary.object_id])
         dictionary.dbObject = dbdictionary

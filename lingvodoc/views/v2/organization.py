@@ -92,11 +92,22 @@ def create_organization(request):  # TODO: test
         add_user_to_organization(user, organization)
         DBSession.add(organization)
         DBSession.flush()
-        bases = DBSession.query(BaseGroup).filter_by(subject='organization')
-        for base in bases:
-            group = Group(parent=base, subject_object_id=organization.id)
-            add_user_to_group(user, group)
-            DBSession.add(group)
+        # Chunk 11.5: encapsulated. Preserves pre-refactor behavior of
+        # granting ALL 4 organization-namespace basegroups scoped to this
+        # org. (GraphQL's CreateOrganization uses ORGANIZATION_DEFAULTS
+        # which is just ('organization', 'edit') — the REST asymmetry
+        # pre-dates this refactor and is preserved as-is.)
+        from lingvodoc.permissions import grant_default_permissions
+        grant_default_permissions(
+            users=[user],
+            subject_id=organization.id,
+            defaults=(
+                ('organization', 'approve'),
+                ('organization', 'create'),
+                ('organization', 'edit'),
+                ('organization', 'members'),
+            ),
+        )
         request.response.status = HTTPOk.code
         return {'organization_id': organization.id}
     except KeyError as e:

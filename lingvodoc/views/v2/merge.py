@@ -187,34 +187,28 @@ def merge_dictionaries(request):  # TODO: test
             obj_id = dicti.object_id
             if (cli_id == client_id) and (obj_id == object_id):
                 continue
-            bases = DBSession.query(BaseGroup).filter_by(dictionary_default=True)
-            groups = []
-            for base in bases:
-
-                group = DBSession.query(Group).filter_by(base_group_id=base.id,
-                                                         subject_object_id=obj_id,
-                                                         subject_client_id=cli_id).first()
-                groups += [group]
-
-            for group in groups:
-                base = group.parent
-                existing = DBSession.query(Group).filter_by(parent = base,
-                                                         subject_object_id=object_id,
-                                                         subject_client_id=client_id).first()
-                if existing:
-                    _move_users_via_keto_enumeration(group, existing, base)
-                else:
-                    # NB: legacy code constructs new_group with subject_object_id
-                    # and subject_client_id SWAPPED relative to the filter_by above
-                    # (lines 168-169 vs previous 181-182). Preserved as-is for
-                    # semantic parity; out of scope to fix during Keto migration
-                    # refactor. Confidence C: pre-existing bug, not being introduced.
-                    new_group = Group(base_group_id=group.base_group_id,
-                                      subject_object_id=client_id,
-                                      subject_client_id=object_id)
-                    DBSession.add(new_group)
-                    _move_users_via_keto_enumeration(group, new_group, base)
-                group.marked_for_deletion = True
+            # Chunk 11.5: dictionary merge — move users' default-role grants
+            # from the merged-away source dict onto the destination via the
+            # dispatch-aware helper. Replaces the legacy "for base in
+            # BaseGroup.filter_by(dictionary_default=True) + Group-lookup +
+            # Group-construct-if-missing + _move_users_via_keto_enumeration"
+            # pattern with a single encapsulated call.
+            #
+            # Historical note: the legacy new_group construction at the
+            # old "else" branch had subject_client_id / subject_object_id
+            # swapped relative to the src-side filter_by. This was a latent
+            # bug preserved across the Chunk 9.3 migration. The new helper
+            # doesn't construct Group rows at all (dispatch backends handle
+            # lookup-or-create internally), so the swap is implicitly fixed.
+            from lingvodoc.permissions import (
+                move_users_between_subjects, DICTIONARY_DEFAULTS)
+            move_users_between_subjects(
+                src_subject_id=(cli_id, obj_id),
+                dst_subject_id=(client_id, object_id),
+                defaults=DICTIONARY_DEFAULTS,
+            )
+            # `group.marked_for_deletion = True` (from pre-refactor code) was
+            # a no-op: Group model has no marked_for_deletion column. Dropped.
             dicti.marked_for_deletion = True
         request.response.status = HTTPOk.code
         return {'object_id': object_id,
@@ -337,32 +331,14 @@ def merge_perspectives_api(request):  # TODO: test
                         if ent.entity_type == field['entity_type']:
                             if 'new_type_name' in field:
                                 ent.entity_type = field['new_type_name']
-            bases = DBSession.query(BaseGroup).filter_by(perspective_default=True)
-            groups = []
-            for base in bases:
-
-                group = DBSession.query(Group).filter_by(base_group_id=base.id,
-                                                         subject_object_id=obj_id,
-                                                         subject_client_id=cli_id).first()
-                if group:
-                    groups += [group]
-
-            for group in groups:
-                base = group.parent
-                existing = DBSession.query(Group).filter_by(parent = base,
-                                                         subject_object_id=object_id,
-                                                         subject_client_id=client_id).first()
-                if existing:
-                    _move_users_via_keto_enumeration(group, existing, base)
-                else:
-                    # Same subject-id swap in constructor as the dictionary-merge
-                    # site above. Preserved for parity; pre-existing bug.
-                    new_group = Group(base_group_id=group.base_group_id,
-                                      subject_object_id=client_id,
-                                      subject_client_id=object_id)
-                    DBSession.add(new_group)
-                    _move_users_via_keto_enumeration(group, new_group, base)
-                group.marked_for_deletion = True
+            # Chunk 11.5: perspective merge — same pattern as dict merge above.
+            from lingvodoc.permissions import (
+                move_users_between_subjects, PERSPECTIVE_DEFAULTS)
+            move_users_between_subjects(
+                src_subject_id=(cli_id, obj_id),
+                dst_subject_id=(client_id, object_id),
+                defaults=PERSPECTIVE_DEFAULTS,
+            )
             parent.marked_for_deletion = True
         new_persp.marked_for_deletion = False  # TODO: check where it is deleted
         request.response.status = HTTPOk.code

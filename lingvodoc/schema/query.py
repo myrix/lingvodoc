@@ -6816,13 +6816,15 @@ class AddRolesBulk(graphene.Mutation):
         if not user:
             raise ResponseError('No user with id {0}'.format(user_id))
 
-        # Getting permission groups info.
-
-        dictionary_group_list = [row[0] for row in DBSession.query(
-            dbBaseGroup.id).filter_by(dictionary_default = True).all()]
-
-        perspective_group_list = [row[0] for row in DBSession.query(
-            dbBaseGroup.id).filter_by(perspective_default = True).all()]
+        # Getting permission groups info. Chunk 11.5: derive from
+        # DICTIONARY_DEFAULTS / PERSPECTIVE_DEFAULTS + ROLE_CATALOG
+        # constants instead of querying BaseGroup.
+        from lingvodoc.permissions import (
+            DICTIONARY_DEFAULTS, PERSPECTIVE_DEFAULTS, ROLE_CATALOG)
+        dictionary_group_list = [ROLE_CATALOG[f"{ns}_{action}"]
+                                 for ns, action in DICTIONARY_DEFAULTS]
+        perspective_group_list = [ROLE_CATALOG[f"{ns}_{action}"]
+                                  for ns, action in PERSPECTIVE_DEFAULTS]
 
         log.debug(
             'add_roles_bulk (user_id: {0}, language_id: {1}/{2}):'

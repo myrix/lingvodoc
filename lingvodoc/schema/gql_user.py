@@ -140,15 +140,16 @@ class CreateUser(graphene.Mutation):
         dbuser.email = email
         DBSession.add(dbuser)
 
-        basegroups = []
-        basegroups += [DBSession.query(dbBaseGroup).filter_by(name="Can create dictionaries").first()]
-        basegroups += [DBSession.query(dbBaseGroup).filter_by(name="Can create languages").first()]
-        basegroups += [DBSession.query(dbBaseGroup).filter_by(name="Can create translation strings").first()]
-        groups = []
-        for base in basegroups:
-            groups += [DBSession.query(dbGroup).filter_by(subject_override=True, base_group_id=base.id).first()]
-        for group in groups:
-            add_user_to_group(dbuser, group)
+        # Chunk 11.5: encapsulated new-user wildcard grants, matching
+        # views/v2/user_and_login.py:new_user.
+        from lingvodoc.permissions import (
+            grant_default_permissions, NEW_USER_WILDCARDS)
+        grant_default_permissions(
+            users=[dbuser],
+            subject_id=None,
+            defaults=NEW_USER_WILDCARDS,
+            subject_override=True,
+        )
         DBSession.flush()
 
         user = User(login=dbuser.login, id = dbuser.id, is_active=True)

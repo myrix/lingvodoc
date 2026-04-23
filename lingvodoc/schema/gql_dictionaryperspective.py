@@ -1638,26 +1638,25 @@ class DictionaryPerspective(LingvodocObjectType):
         from lingvodoc import keto_client, permissions
 
         obj = f"{client_id}_{object_id}"
-        bases = DBSession.query(dbBaseGroup).filter_by(perspective_default=True).all()
-        rel_to_base = {f"{b.subject}_{b.action}": b for b in bases}
+        # Chunk 11.5: see gql_dictionary.resolve_roles for commentary.
+        from lingvodoc.permissions import PERSPECTIVE_DEFAULTS
+        defaults_by_ns = defaultdict(set)
+        for ns, action in PERSPECTIVE_DEFAULTS:
+            defaults_by_ns[ns].add(action)
 
         roles_users_ids = defaultdict(list)
         roles_users_names = defaultdict(list)
-        bases_by_ns = defaultdict(list)
-        for b in bases:
-            bases_by_ns[b.subject].append(b)
-        for ns, ns_bases in bases_by_ns.items():
-            actions_in_ns = {b.action for b in ns_bases}
+        for ns, actions_in_ns in defaults_by_ns.items():
             user_relations = permissions.list_permissions_on_object_dispatch(ns, obj)
             for user_id, relations in user_relations.items():
                 for rel in relations:
                     if rel not in actions_in_ns:
                         continue
-                    base = rel_to_base.get(f"{ns}_{rel}")
-                    if base is None:
+                    basegroup_id = ROLE_CATALOG.get(f"{ns}_{rel}")
+                    if basegroup_id is None:
                         continue
-                    roles_users_ids[user_id].append(base.id)
-                    role_name = ROLE_ID_TO_NAME.get(base.id)
+                    roles_users_ids[user_id].append(basegroup_id)
+                    role_name = ROLE_ID_TO_NAME.get(basegroup_id)
                     if role_name is not None:
                         roles_users_names[user_id].append(role_name)
 

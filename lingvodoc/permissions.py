@@ -762,6 +762,48 @@ def list_permissions_of_user_dispatch(user_id):
 # ---------------------------------------------------------------------
 
 
+def move_users_between_subjects(src_subject_id, dst_subject_id, defaults):
+    """For each (ns, action) in `defaults`: enumerate users holding that
+    permission on src_subject_id (via Keto), then revoke_dispatch from src
+    and grant_dispatch on dst for each user.
+
+    Used by merge flows (views/v2/merge.py dictionary_merge + perspective_merge)
+    to transfer default-role grants from a source dictionary/perspective
+    onto a destination when they're being merged.
+
+    Args:
+        src_subject_id: (cid, oid) tuple for the source object.
+        dst_subject_id: (cid, oid) tuple for the destination object.
+        defaults: iterable of (namespace, action) pairs to iterate (typically
+            DICTIONARY_DEFAULTS or PERSPECTIVE_DEFAULTS).
+
+    Uses dedup=True on the destination grant to prevent duplicate Keto
+    tuples if a user already has the grant on dst. Per-user: one revoke
+    + one grant; no Group table touched from callsite (only inside the
+    dispatch backends, which Chunk 12 deletes).
+    """
+    src_obj = encode_object(src_subject_id)
+    for namespace, action in defaults:
+        basegroup = (
+            DBSession.query(BaseGroup)
+            .filter_by(subject=namespace, action=action)
+            .first())
+        if basegroup is None:
+            log.warning(
+                "[permissions] move_users_between_subjects: no BaseGroup for "
+                "(%s, %s); skipping", namespace, action)
+            continue
+
+        user_relations = list_permissions_on_object_dispatch(namespace, src_obj)
+        user_ids = [uid for uid, rels in user_relations.items() if action in rels]
+        if not user_ids:
+            continue
+        users = DBSession.query(User).filter(User.id.in_(user_ids)).all()
+        for user in users:
+            revoke_dispatch(user, basegroup, subject_id=src_subject_id)
+            grant_dispatch(user, basegroup, subject_id=dst_subject_id, dedup=True)
+
+
 def grant_default_permissions(users, subject_id, defaults, subject_override=False):
     """Grant each (namespace, action) in `defaults` to each user in
     `users` for the given `subject_id`. Routes per-call through
@@ -899,6 +941,50 @@ NEW_USER_WILDCARDS = (
     ('language', 'create'),
     ('translation_string', 'create'),
 )
+
+
+# (namespace, action) → human-readable BaseGroup.name. Needed by the REST
+# view_dictionary_roles response (views/v2/dictionary.py) which keys its
+# roles_users / roles_organizations dicts by the BaseGroup.name. Chunk 11.5
+# replaces the DB-query lookup with this constant; the wire format stays
+# identical. Regenerate with:
+#     psql -d lingvodoc -tAc "SELECT subject, action, name FROM basegroup
+#                             ORDER BY subject, action;" | <format>
+BASEGROUP_NAMES = {
+    ('approve_entities', 'create'): 'Can approve lexical entries and publish',
+    ('approve_entities', 'delete'): 'Can deactivate lexical entries',
+    ('approve_entities', 'view'): 'Can view published lexical entries',
+    ('dictionary', 'create'): 'Can create dictionaries',
+    ('dictionary', 'delete'): 'Can delete dictionary',
+    ('dictionary', 'edit'): 'Can edit dictionary options',
+    ('dictionary_role', 'create'): 'Can create dictionary roles and assign collaborators',
+    ('dictionary_role', 'delete'): 'Can resign users from dictionary editors',
+    ('dictionary_role', 'view'): 'Can get dictionary role list',
+    ('dictionary_status', 'edit'): 'Can edit dictionary status',
+    ('edit_user', 'edit'): 'Can edit user',
+    ('grant', 'approve'): 'Can approve grants',
+    ('grant', 'create'): 'Can create grants',
+    ('language', 'create'): 'Can create languages',
+    ('language', 'delete'): 'Can delete languages',
+    ('language', 'edit'): 'Can edit languages',
+    ('lexical_entries_and_entities', 'create'): 'Can create lexical entries',
+    ('lexical_entries_and_entities', 'delete'): 'Can delete lexical entries and entities',
+    ('lexical_entries_and_entities', 'view'): 'Can view unpublished lexical entries',
+    ('merge', 'create'): 'Can merge dictionaries and perspectives',
+    ('organization', 'approve'): 'Can approve organizations',
+    ('organization', 'create'): 'Can create organizations',
+    ('organization', 'edit'): 'Can edit organization',
+    ('perspective', 'create'): 'Can create perspectives',
+    ('perspective', 'delete'): 'Can delete perspective',
+    ('perspective', 'edit'): 'Can edit perspective',
+    ('perspective_role', 'create'): 'Can create perspective roles and assign collaborators',
+    ('perspective_role', 'delete'): 'Can resign users from perspective editors',
+    ('perspective_role', 'view'): 'Can get perspective role list',
+    ('perspective_status', 'edit'): 'Can edit perspective status',
+    ('translations', 'delete'): 'Can delete translationgist',
+    ('translations', 'edit'): 'Can edit translationatom',
+    ('translation_string', 'create'): 'Can create translation strings',
+}
 
 
 def grant_user_permission_wildcard(user_id, subject, action):

@@ -755,15 +755,16 @@ def convert_db_new(
 
             dictionary_client_id = dictionary.client_id
             dictionary_object_id = dictionary.object_id
-            # Chunk 9.3 Step 4: replace direct Group construction +
-            # `users = uniq_list(...)` with the dedup-safe Keto-mirroring
-            # grant helper. Iterates the union of attached_users + [user]
-            # (legacy uniq_list semantics — dedup preserved by the helper).
-            dict_subject_id = (dictionary.client_id, dictionary.object_id)
-            for base in DBSession.query(BaseGroup).filter_by(dictionary_default=True):
-                for u in uniq_list(attached_users + [user]):
-                    grant_user_permission_dedup(u, base, subject_id=dict_subject_id)
-                DBSession.flush()
+            # Chunk 11.5: encapsulated default-permissions-on-create (replaces
+            # the Chunk 9.3 Step 4 partial refactor that still queried BaseGroup).
+            from lingvodoc.permissions import (
+                grant_default_permissions, DICTIONARY_DEFAULTS)
+            grant_default_permissions(
+                users=uniq_list(attached_users + [user]),
+                subject_id=(dictionary.client_id, dictionary.object_id),
+                defaults=DICTIONARY_DEFAULTS,
+            )
+            DBSession.flush()
         perspective_metadata = {"authors": []}
         authors = sqconn.cursor()
         authors.execute("select dict_author, dict_coauthors from dict_attributes  where id=1;")
@@ -845,12 +846,15 @@ def convert_db_new(
             DBSession.add(first_perspective)
             owner_client = DBSession.query(Client).filter_by(id=parent.client_id).first()
             owner = owner_client.user
-            # Chunk 9.3 Step 4: see comment on dict_subject_id grants above.
-            persp_subject_id = (first_perspective.client_id, first_perspective.object_id)
-            for base in DBSession.query(BaseGroup).filter_by(perspective_default=True):
-                for u in uniq_list(attached_users + [user, owner]):
-                    grant_user_permission_dedup(u, base, subject_id=persp_subject_id)
-                DBSession.flush()
+            # Chunk 11.5: encapsulated per sibling dict block.
+            from lingvodoc.permissions import (
+                grant_default_permissions, PERSPECTIVE_DEFAULTS)
+            grant_default_permissions(
+                users=uniq_list(attached_users + [user, owner]),
+                subject_id=(first_perspective.client_id, first_perspective.object_id),
+                defaults=PERSPECTIVE_DEFAULTS,
+            )
+            DBSession.flush()
             first_perspective_client_id = first_perspective.client_id
             first_perspective_object_id = first_perspective.object_id
             """
@@ -874,11 +878,14 @@ def convert_db_new(
             DBSession.add(second_perspective)
             owner_client = DBSession.query(Client).filter_by(id=parent.client_id).first()
             owner = owner_client.user
-            # Chunk 9.3 Step 4: see comment on dict_subject_id grants above.
-            persp_subject_id = (second_perspective.client_id, second_perspective.object_id)
-            for base in DBSession.query(BaseGroup).filter_by(perspective_default=True):
-                for u in uniq_list(attached_users + [user, owner]):
-                    grant_user_permission_dedup(u, base, subject_id=persp_subject_id)
+            # Chunk 11.5: encapsulated per sibling perspective block.
+            from lingvodoc.permissions import (
+                grant_default_permissions, PERSPECTIVE_DEFAULTS)
+            grant_default_permissions(
+                users=uniq_list(attached_users + [user, owner]),
+                subject_id=(second_perspective.client_id, second_perspective.object_id),
+                defaults=PERSPECTIVE_DEFAULTS,
+            )
             second_perspective_client_id = second_perspective.client_id
             second_perspective_object_id = second_perspective.object_id
         else:

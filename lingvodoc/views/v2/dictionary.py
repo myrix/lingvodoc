@@ -331,11 +331,13 @@ def dictionary_copy(request):
         DBSession.add(client)
         DBSession.flush()
 
-        translation_gist_base_group = DBSession.query(BaseGroup).filter_by(
-            name = 'Can delete translationgist').first()
-
-        translation_atom_base_group = DBSession.query(BaseGroup).filter_by(
-            name = 'Can edit translationatom').first()
+        # Chunk 11.5: BaseGroup name-lookups replaced by permissions.py DEFAULTS
+        # constants; direct Group+add_user_to_group pairs in copy_translation +
+        # dictionary/perspective copies replaced by grant_default_permissions.
+        from lingvodoc.permissions import (
+            grant_default_permissions,
+            TRANSLATION_GIST_DEFAULTS, TRANSLATION_ATOM_DEFAULTS,
+            DICTIONARY_DEFAULTS, PERSPECTIVE_DEFAULTS)
 
         def copy_translation(translation_gist_cid, translation_gist_oid):
             """
@@ -352,17 +354,13 @@ def dictionary_copy(request):
 
             DBSession.add(translation_gist_copy)
 
-            # Setting up translation permissions.
-
-            new_group = Group(
-                parent = translation_gist_base_group,
-                subject_client_id = translation_gist_copy.client_id,
-                subject_object_id = translation_gist_copy.object_id)
-
-            add_user_to_group(user, new_group)
-            DBSession.add(new_group)
-
+            # Translation-gist copy: dual-write the delete-gist default grant.
             DBSession.flush()
+            grant_default_permissions(
+                users=[user],
+                subject_id=(translation_gist_copy.client_id, translation_gist_copy.object_id),
+                defaults=TRANSLATION_GIST_DEFAULTS,
+            )
 
             # Copying translation atoms.
 
@@ -381,15 +379,12 @@ def dictionary_copy(request):
 
                 DBSession.add(translation_atom_copy)
 
-                # Setting up translation atom editing permissions.
-
-                new_group = Group(
-                    parent = translation_atom_base_group,
-                    subject_client_id = translation_atom_copy.client_id,
-                    subject_object_id = translation_atom_copy.object_id)
-
-                add_user_to_group(user, new_group)
-                DBSession.add(new_group)
+                # Translation-atom copy: dual-write the edit-atom default grant.
+                grant_default_permissions(
+                    users=[user],
+                    subject_id=(translation_atom_copy.client_id, translation_atom_copy.object_id),
+                    defaults=TRANSLATION_ATOM_DEFAULTS,
+                )
 
             DBSession.flush()
 
@@ -432,18 +427,12 @@ def dictionary_copy(request):
         id_id_map[(dictionary_cid, dictionary_oid)] = \
             (dictionary_copy.client_id, dictionary_copy.object_id)
 
-        # Adding user to default dictionary groups, copied from 'create_dictionary' API method.
-
-        for base_group in DBSession.query(BaseGroup).filter_by(dictionary_default = True):
-
-            new_group = Group(
-                parent = base_group,
-                subject_client_id = dictionary_copy.client_id,
-                subject_object_id = dictionary_copy.object_id)
-
-            add_user_to_group(user, new_group)
-            DBSession.add(new_group)
-
+        # Dictionary copy: dual-write the creator's default dictionary grants.
+        grant_default_permissions(
+            users=[user],
+            subject_id=(dictionary_copy.client_id, dictionary_copy.object_id),
+            defaults=DICTIONARY_DEFAULTS,
+        )
         DBSession.flush()
 
         # And now dictionary's perspectives.
@@ -480,18 +469,12 @@ def dictionary_copy(request):
             id_id_map[(perspective.client_id, perspective.object_id)] = \
                 (perspective_copy.client_id, perspective_copy.object_id)
 
-            # Adding user to default perspective groups, copied from 'create_perspective' API method.
-
-            for base_group in DBSession.query(BaseGroup).filter_by(perspective_default = True):
-
-                new_group = Group(
-                    parent = base_group,
-                    subject_client_id = perspective_copy.client_id,
-                    subject_object_id = perspective_copy.object_id)
-
-                add_user_to_group(user, new_group)
-                DBSession.add(new_group)
-
+            # Perspective copy: dual-write the creator's default perspective grants.
+            grant_default_permissions(
+                users=[user],
+                subject_id=(perspective_copy.client_id, perspective_copy.object_id),
+                defaults=PERSPECTIVE_DEFAULTS,
+            )
             DBSession.flush()
 
             perspective_count += 1
@@ -779,28 +762,31 @@ def view_dictionary_roles(request):  # tested & in docs
             # back to BaseGroup → BaseGroup.name. Organizations side
             # returns empty per migration rationale (see resolve_roles in
             # gql_dictionary.py).
+            # Chunk 11.5: build role map from DICTIONARY_DEFAULTS +
+            # BASEGROUP_NAMES constants instead of querying BaseGroup.
             from lingvodoc import keto_client, permissions
-            bases = DBSession.query(BaseGroup).filter_by(dictionary_default=True).all()
-            rel_to_base = {f"{b.subject}_{b.action}": b for b in bases}
+            from lingvodoc.permissions import DICTIONARY_DEFAULTS, BASEGROUP_NAMES
             obj = f"{client_id}_{object_id}"
 
-            roles_users = {b.name: [] for b in bases}
-            roles_organizations = {b.name: [] for b in bases}
+            defaults_by_ns = collections.defaultdict(set)
+            for ns, action in DICTIONARY_DEFAULTS:
+                defaults_by_ns[ns].add(action)
 
-            bases_by_ns = collections.defaultdict(list)
-            for b in bases:
-                bases_by_ns[b.subject].append(b)
-            for ns, ns_bases in bases_by_ns.items():
-                actions_in_ns = {b.action for b in ns_bases}
+            roles_users = {BASEGROUP_NAMES[(ns, a)]: []
+                           for ns, a in DICTIONARY_DEFAULTS}
+            roles_organizations = {BASEGROUP_NAMES[(ns, a)]: []
+                                   for ns, a in DICTIONARY_DEFAULTS}
+
+            for ns, actions_in_ns in defaults_by_ns.items():
                 user_relations = permissions.list_permissions_on_object_dispatch(ns, obj)
                 for user_id, relations in user_relations.items():
                     for rel in relations:
                         if rel not in actions_in_ns:
                             continue
-                        base = rel_to_base.get(f"{ns}_{rel}")
-                        if base is None:
+                        name = BASEGROUP_NAMES.get((ns, rel))
+                        if name is None:
                             continue
-                        roles_users[base.name].append(user_id)
+                        roles_users[name].append(user_id)
 
             response['roles_users'] = roles_users
             response['roles_organizations'] = roles_organizations

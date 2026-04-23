@@ -196,16 +196,16 @@ def create_language(request):  # tested & in docs
             language.additional_metadata['younger_siblings'] = prev_sibling.additional_metadata.get('younger_siblings')
             language.additional_metadata['younger_siblings'].append([prev_sibling.client_id, prev_sibling.object_id])
         DBSession.flush()
-        basegroups = []
-        basegroups += [DBSession.query(BaseGroup).filter_by(name="Can edit languages").first()]
-        basegroups += [DBSession.query(BaseGroup).filter_by(name="Can delete languages").first()]
         if not object_id:
-            groups = []
-            for base in basegroups:
-                group = Group(subject_client_id=language.client_id, subject_object_id=language.object_id, parent=base)
-                groups += [group]
-            for group in groups:
-                add_user_to_group(user, group)
+            # Chunk 11.5: encapsulated default-permissions-on-create, matching
+            # utils/creation.py:create_dblanguage.
+            from lingvodoc.permissions import (
+                grant_default_permissions, LANGUAGE_DEFAULTS)
+            grant_default_permissions(
+                users=[user],
+                subject_id=(language.client_id, language.object_id),
+                defaults=LANGUAGE_DEFAULTS,
+            )
         request.response.status = HTTPOk.code
         return {'object_id': language.object_id,
                 'client_id': language.client_id}
