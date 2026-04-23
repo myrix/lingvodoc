@@ -33,6 +33,47 @@ from lingvodoc.models import (
 log = logging.getLogger(__name__)
 
 
+# Module-level configuration flags, set from ini via configure().
+# SHADOW_MODE: when True, check_dispatch() routes through check_shadow()
+# (run check_direct + check_keto in parallel, log mismatches, return
+# check_direct's answer). Default False — shadow mode is opt-in via the
+# [keto] shadow_mode = true ini setting during the Chunk 11 window.
+SHADOW_MODE = False
+
+
+def configure(shadow_mode=None):
+    """Apply ini-derived ACL configuration.
+
+    Called from lingvodoc/__init__.py when reading the [keto] section.
+    String values from ini get coerced to bools (case-insensitive
+    'true'/'false'/'1'/'0'/'yes'/'no'/'on'/'off').
+    """
+    global SHADOW_MODE
+    if shadow_mode is not None:
+        if isinstance(shadow_mode, str):
+            shadow_mode = shadow_mode.strip().lower() in ('true', '1', 'yes', 'on')
+        SHADOW_MODE = bool(shadow_mode)
+
+
+def check_dispatch(client_id, request, action, subject, subject_id):
+    """Permission-check dispatcher honoring module-level config flags.
+
+    Called from the 3 enforcement call sites (query.py acl_check_if cache
+    wrapper + merge.py create/delete on lexical_entries_and_entities).
+    Picks the right backend based on configure()-set flags:
+
+    - Chunk 11 (current): SHADOW_MODE → check_shadow, else check_direct.
+    - Chunk 10 (future): will add KETO_ENABLED → check_keto branch.
+
+    Keeping check_direct/check_keto/check_shadow as pure functions makes
+    them independently testable; this dispatcher is the only place that
+    consults runtime config.
+    """
+    if SHADOW_MODE:
+        return check_shadow(client_id, request, action, subject, subject_id)
+    return check_direct(client_id, request, action, subject, subject_id)
+
+
 def get_effective_client_id(client_id, request):
     """
     Returns client id to be used for permission checking.

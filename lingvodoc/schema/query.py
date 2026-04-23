@@ -9388,7 +9388,7 @@ class Context(dict):
 
         result = (
 
-            acl.check_direct(
+            acl.check_dispatch(
                 self.client_id,
                 self.request,
                 action,

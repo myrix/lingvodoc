@@ -72,7 +72,7 @@ from lingvodoc.views.v2.utils import (
 )
 
 from lingvodoc.cache.caching import CACHE
-from lingvodoc.acl import check_direct as acl_check_direct
+from lingvodoc.acl import check_dispatch as acl_check
 from lingvodoc.permissions import revoke_user_permission
 from lingvodoc.utils.creation import add_user_to_group
 
@@ -499,12 +499,12 @@ def check_user_merge_permissions(
     i.e. permissions to create and delete them.
     """
 
-    return (acl_check_direct(request.authenticated_userid, request,
-                             'create', 'lexical_entries_and_entities',
-                             (perspective_client_id, perspective_object_id)) and
-            acl_check_direct(request.authenticated_userid, request,
-                             'delete', 'lexical_entries_and_entities',
-                             (perspective_client_id, perspective_object_id)))
+    return (acl_check(request.authenticated_userid, request,
+                      'create', 'lexical_entries_and_entities',
+                      (perspective_client_id, perspective_object_id)) and
+            acl_check(request.authenticated_userid, request,
+                      'delete', 'lexical_entries_and_entities',
+                      (perspective_client_id, perspective_object_id)))
 
 
 @view_config(
