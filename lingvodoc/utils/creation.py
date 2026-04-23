@@ -196,10 +196,19 @@ def create_perspective(id = (None, None),
             new_group = Group(parent=base,
                               subject_object_id=dbperspective.object_id,
                               subject_client_id=dbperspective.client_id)
-
-            new_group.users = uniq_list(new_group.users + attached_users + [user, owner])
             DBSession.add(new_group)
             DBSession.flush()
+
+            # Dual-write each (user, new_group) membership via the helper so
+            # Keto mirrors the grant. Previously this site did a direct
+            # `new_group.users = uniq_list(...)` assignment, which writes
+            # only to the SQL side and was invisible to the Chunk 8
+            # refactor (autoflush-emitted INSERTs don't point back to this
+            # line in poison_log's deepest-frame attribution). Surfaced by
+            # the Chunk 11 shadow-window iterative as `direct=True
+            # keto=False` mismatches on test-created perspectives.
+            for u in uniq_list(attached_users + [user, owner]):
+                add_user_to_group(u, new_group)
     return dbperspective
 
 def create_dbdictionary(id=None,
@@ -246,10 +255,14 @@ def create_dbdictionary(id=None,
             new_group = Group(parent=base,
                               subject_object_id=dbdictionary_obj.object_id,
                               subject_client_id=dbdictionary_obj.client_id)
-
-            new_group.users = uniq_list(new_group.users + attached_users + [user])
             DBSession.add(new_group)
             DBSession.flush()
+
+            # Dual-write via `add_user_to_group` — see sibling
+            # `create_dbperspective` for the full comment. Same Chunk 8
+            # refactor miss, same fix.
+            for u in uniq_list(attached_users + [user]):
+                add_user_to_group(u, new_group)
     return dbdictionary_obj
 
 def create_dictionary_persp_to_field(id=None,
