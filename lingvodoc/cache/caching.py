@@ -57,24 +57,37 @@ def initialize_cache(args):
         CACHE = MockCache()
         return
 
-    # Chunk 11.5.1: extract piggybacked ACL config (set in
-    # lingvodoc/__init__.py after acl.configure(**acl_kwargs)) and apply
-    # it before the Redis init that consumes the rest of the kwargs.
-    # Required for spawned subprocesses (mock-celery via
-    # multiprocess.Process with start_method="spawn") so they don't run
-    # with default SHADOW_MODE=False / KETO_ENABLED=False — see plan.md
-    # Chunk 11.5.1 + rationale.md "Chunk 11.5.1 — subprocess-spawn ACL
-    # config propagation" for the why + alternatives. The dict copy +
-    # filter also protects Redis(**redis_args) downstream from an
-    # unknown __acl__ kwarg, without mutating the caller's dict (which
-    # is shared with settings['cache_kwargs'] in pserve and would lose
-    # __acl__ for subsequent subprocess spawns if popped in place).
+    # Chunk 11.5.1: extract piggybacked ACL + keto_client config (set
+    # in lingvodoc/__init__.py after acl.configure(**) /
+    # keto_client.configure(**)) and apply each before the Redis init
+    # that consumes the rest of the kwargs. Required for spawned
+    # subprocesses (mock-celery via multiprocess.Process with
+    # start_method="spawn") so they don't run with the
+    # MODULE-IMPORT-TIME DEFAULTS for those modules — for acl: default
+    # SHADOW_MODE=False / KETO_ENABLED=False (subprocess grant_dispatch
+    # would route to grant_direct, SQL only); for keto_client: default
+    # READ_URL/WRITE_URL pointing to localhost:4466/4467 (subprocess
+    # writes would hit whatever Keto daemon is on those ports — wrong
+    # daemon when the deployment uses alternates, e.g. exp's keto_exp
+    # on 4476/4477). See plan.md Chunk 11.5.1 + rationale.md "Chunk
+    # 11.5.1 — subprocess-spawn ACL config propagation" for the why +
+    # alternatives. The dict copy + filter also protects Redis(**redis_args)
+    # downstream from unknown __acl__/__keto_client__ kwargs, without
+    # mutating the caller's dict (which is shared with
+    # settings['cache_kwargs'] in pserve and would lose the special
+    # keys for subsequent subprocess spawns if popped in place).
+    SPECIAL_KEYS = ('__acl__', '__keto_client__')
     if isinstance(args, dict):
         acl_kwargs = args.get('__acl__')
-        redis_args = {k: v for k, v in args.items() if k != '__acl__'}
+        keto_client_kwargs = args.get('__keto_client__')
+        redis_args = {k: v for k, v in args.items() if k not in SPECIAL_KEYS}
     else:
         acl_kwargs = None
+        keto_client_kwargs = None
         redis_args = args
+    if keto_client_kwargs:
+        from lingvodoc import keto_client as _keto_client
+        _keto_client.configure(**keto_client_kwargs)
     if acl_kwargs:
         from lingvodoc import acl as _acl
         _acl.configure(**acl_kwargs)

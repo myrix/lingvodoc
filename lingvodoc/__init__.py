@@ -947,28 +947,42 @@ def main(global_config, **settings):
         keto_client.configure(**keto_section)
         if acl_kwargs:
             acl.configure(**acl_kwargs)
-            # Chunk 11.5.1: propagate acl config to subprocesses via the
-            # cache_kwargs → initialize_cache() bootstrap channel. Stashing
-            # acl_kwargs under a special `__acl__` key here lets
-            # caching.py:initialize_cache() in the spawned subprocess
-            # re-apply acl.configure() with the same flags. Without this,
-            # mock-celery subprocesses (multiprocess.Process spawned via
-            # MockTask.delay) re-import lingvodoc.acl with default
-            # SHADOW_MODE=False / KETO_ENABLED=False and any grant_*
-            # routes through grant_direct (SQL only) — the source of the
-            # Chunk 11.5 acceptance D drift surfaced in 2026-04-24
-            # (b4mwfnro6) on user_id=5 / Starling+corpus converter dicts.
-            #
-            # Conceptually this is a leak (acl config travelling under a
-            # key named cache_kwargs), accepted to keep the fix to two
-            # files / no callsite churn. See plan.md Chunk 11.5.1 +
-            # rationale.md "Chunk 11.5.1 — subprocess-spawn ACL config
-            # propagation" for the alternatives considered (paster.bootstrap,
-            # separate settings['acl'], env vars) and why this was selected.
-            # Future-refactor candidate: rename slot to
-            # subprocess_init_kwargs with sub-keys cache, acl, etc.
-            if settings.get('cache_kwargs') is not None:
+        # Chunk 11.5.1: propagate acl + keto_client config to subprocesses
+        # via the cache_kwargs → initialize_cache() bootstrap channel.
+        # Stashing under special `__acl__` / `__keto_client__` keys here
+        # lets caching.py:initialize_cache() in the spawned subprocess
+        # re-apply acl.configure() and keto_client.configure() with the
+        # same values. Without this, mock-celery subprocesses
+        # (multiprocess.Process spawned via MockTask.delay) re-import
+        # lingvodoc.acl + lingvodoc.keto_client with their MODULE-LEVEL
+        # DEFAULTS — for acl: SHADOW_MODE=False / KETO_ENABLED=False
+        # (subprocess grant_dispatch routes to grant_direct, SQL only);
+        # for keto_client: READ_URL/WRITE_URL = localhost:4466/4467
+        # (subprocess writes to whatever Keto daemon happens to be on
+        # those default ports — wrong daemon if the deployment uses
+        # alternate ports, e.g. exp's keto_exp on 4476/4477).
+        #
+        # Both gaps surfaced together: Chunk 11.5 acceptance D drift
+        # (2026-04-24, b4mwfnro6) on user_id=5 / Starling+corpus
+        # converter dicts. The acl gap broke production paths
+        # (post-Chunk-12 grants would attempt SQL on dropped tables);
+        # the keto_client gap broke the exp test setup (subprocess
+        # writes landed on the main keto daemon, not keto_exp).
+        #
+        # Conceptually this is a leak (acl + keto_client config
+        # travelling under a key named cache_kwargs), accepted to keep
+        # the fix to two files / no callsite churn. See plan.md Chunk
+        # 11.5.1 + rationale.md "Chunk 11.5.1 — subprocess-spawn ACL
+        # config propagation" for the alternatives considered
+        # (paster.bootstrap, separate settings['acl'], env vars) and why
+        # this was selected. Future-refactor candidate: rename slot to
+        # subprocess_init_kwargs with sub-keys cache, acl, keto_client,
+        # etc.
+        if settings.get('cache_kwargs') is not None:
+            if acl_kwargs:
                 settings['cache_kwargs']['__acl__'] = acl_kwargs
+            if keto_section:
+                settings['cache_kwargs']['__keto_client__'] = keto_section
         if log_legacy is not None:
             if isinstance(log_legacy, str):
                 log_legacy = log_legacy.strip().lower() in ('true', '1', 'yes', 'on')
