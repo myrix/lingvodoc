@@ -56,9 +56,32 @@ def initialize_cache(args):
         MEMOIZE = lambda func: func
         CACHE = MockCache()
         return
-    # region = make_region().configure(**args)
+
+    # Chunk 11.5.1: extract piggybacked ACL config (set in
+    # lingvodoc/__init__.py after acl.configure(**acl_kwargs)) and apply
+    # it before the Redis init that consumes the rest of the kwargs.
+    # Required for spawned subprocesses (mock-celery via
+    # multiprocess.Process with start_method="spawn") so they don't run
+    # with default SHADOW_MODE=False / KETO_ENABLED=False — see plan.md
+    # Chunk 11.5.1 + rationale.md "Chunk 11.5.1 — subprocess-spawn ACL
+    # config propagation" for the why + alternatives. The dict copy +
+    # filter also protects Redis(**redis_args) downstream from an
+    # unknown __acl__ kwarg, without mutating the caller's dict (which
+    # is shared with settings['cache_kwargs'] in pserve and would lose
+    # __acl__ for subsequent subprocess spawns if popped in place).
+    if isinstance(args, dict):
+        acl_kwargs = args.get('__acl__')
+        redis_args = {k: v for k, v in args.items() if k != '__acl__'}
+    else:
+        acl_kwargs = None
+        redis_args = args
+    if acl_kwargs:
+        from lingvodoc import acl as _acl
+        _acl.configure(**acl_kwargs)
+
+    # region = make_region().configure(**redis_args)
     # MEMOIZE = cache_responses(region)
-    CACHE = ThroughCache(Redis(**args))
+    CACHE = ThroughCache(Redis(**redis_args))
 
 
 class TaskStatus():
