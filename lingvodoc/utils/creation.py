@@ -917,25 +917,22 @@ def edit_role(dict_or_persp, user_id, role_id, client_id, organization=False, di
         client = DBSession.query(Client).filter_by(id=client_id).first()
         userlogged = DBSession.query(User).filter_by(id=client.user_id).first()
 
-        # Administrator can do everything.
+        # Chunk 11.7: replace inline permission gate (was direct walks of
+        # group.users / org.groups / override_group.users via Group/BaseGroup)
+        # with check_dispatch_for_user. The dispatcher handles wildcard
+        # (subject_override) via BatchCheck under the hood, so the explicit
+        # override_group lookup is no longer needed. Org-derived permissions
+        # are not enumerated by Keto (organization_to_group_association = 0
+        # rows in production per Open Q2 resolution); this matches direct
+        # behavior in current data.
+        from lingvodoc.acl import check_dispatch_for_user
 
-        permitted = userlogged and userlogged.id == 1
-
-        if userlogged in group.users:
-            permitted = True
-        if not permitted:
-            for org in userlogged.organizations:
-                if org in group.organizations:
-                    permitted = True
-                    break
-        if not permitted:
-            override_group = DBSession.query(Group).filter_by(base_group_id=base.id,
-                                                              subject_override=True).first()
-            if not override_group:
-                raise ResponseError(message="No such group in the system")
-
-            if userlogged in override_group.users:
-                permitted = True  #TODO: refactor
+        permitted = (
+            userlogged is not None and (
+                userlogged.id == 1 or
+                check_dispatch_for_user(
+                    userlogged, base.action, base.subject,
+                    (dict_or_persp.client_id, dict_or_persp.object_id))))
 
         if not permitted:
             raise ResponseError(message="Not enough permission")

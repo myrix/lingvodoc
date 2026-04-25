@@ -27,18 +27,12 @@ from lingvodoc.models import (
     User,
     DictionaryPerspectiveToField,
     DictionaryPerspective,
-    BaseGroup,
-    Group
 
 )
 from pyramid.httpexceptions import HTTPError
 from lingvodoc.cache.caching import TaskStatus
 from lingvodoc.permissions import grant_user_permission_dedup
 from lingvodoc.scripts import elan_parser
-from lingvodoc.models import (
-    user_to_group_association,
-
-)
 from lingvodoc.utils.search import get_id_to_field_dict
 from lingvodoc.cache.caching import CACHE
 
@@ -314,29 +308,29 @@ def create_entity(le_client_id, le_object_id, field_client_id, field_object_id,
 
 
 def check_perspective_perm(user_id, perspective_client_id, perspective_object_id):
-    #user_id = Client.get_user_by_client_id(client_id).id
-    create_base_group = DBSession.query(BaseGroup).filter_by(
-        subject = 'lexical_entries_and_entities', action = 'create').first()
-    user_create = DBSession.query(user_to_group_association, Group).filter(and_(
-        user_to_group_association.c.user_id == user_id,
-        user_to_group_association.c.group_id == Group.id,
-        Group.base_group_id == create_base_group.id,
-        Group.subject_client_id == perspective_client_id,
-        Group.subject_object_id == perspective_object_id)).limit(1).count() > 0
-    return user_create
+    # Chunk 11.7: routes through check_dispatch_for_user (was direct
+    # BaseGroup × Group × user_to_group_association SQL walk that bypassed
+    # dispatch).
+    from lingvodoc.acl import check_dispatch_for_user
+    user = DBSession.query(User).filter_by(id=user_id).first()
+    if user is None:
+        return False
+    return check_dispatch_for_user(
+        user, 'create', 'lexical_entries_and_entities',
+        (perspective_client_id, perspective_object_id))
 
 
 def check_dictionary_perm(user_id, dictionary_client_id, dictionary_object_id):
-    #user_id = Client.get_user_by_client_id(client_id).id
-    create_base_group = DBSession.query(BaseGroup).filter_by(
-        subject = 'perspective', action = 'create').first()
-    user_create = DBSession.query(user_to_group_association, Group).filter(and_(
-        user_to_group_association.c.user_id == user_id,
-        user_to_group_association.c.group_id == Group.id,
-        Group.base_group_id == create_base_group.id,
-        Group.subject_client_id == dictionary_client_id,
-        Group.subject_object_id == dictionary_object_id)).limit(1).count() > 0
-    return user_create
+    # Chunk 11.7: routes through check_dispatch_for_user (was direct
+    # BaseGroup × Group × user_to_group_association SQL walk that bypassed
+    # dispatch).
+    from lingvodoc.acl import check_dispatch_for_user
+    user = DBSession.query(User).filter_by(id=user_id).first()
+    if user is None:
+        return False
+    return check_dispatch_for_user(
+        user, 'create', 'perspective',
+        (dictionary_client_id, dictionary_object_id))
 
 
 

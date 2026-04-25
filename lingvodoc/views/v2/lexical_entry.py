@@ -3,11 +3,9 @@ __author__ = 'alexander'
 from lingvodoc import acl
 from lingvodoc.exceptions import CommonException
 from lingvodoc.models import (
-    BaseGroup,
     Client,
     DBSession,
     DictionaryPerspective,
-    Group,
     LexicalEntry,
     User,
     Entity,
@@ -633,23 +631,23 @@ def move_lexical_entry_bulk(request):
     user = DBSession.query(User).filter_by(id=client.user_id).first()
     if not user:
         raise CommonException("This client id is orphaned. Try to logout and then login once more.")
-    groups = DBSession.query(Group)\
-        .join(BaseGroup, BaseGroup.id == Group.base_group_id)\
-        .filter(BaseGroup.subject == 'lexical_entries_and_entities')\
-        .filter(BaseGroup.action == 'create')\
-        .join(User, Group.users)\
-        .filter(User.id == user.id)\
-        .group_by(Group)\
-        .order_by('subject_override')\
-        .all()
+    # Chunk 11.7: replace direct Group×BaseGroup×user_to_group_association
+    # walk with dispatch-routed enumeration. Pre-fetch user's
+    # `lexical_entries_and_entities/create` permissions once; derive
+    # override (wildcard subject_override) + allowed perspective ids;
+    # check inline.
+    from lingvodoc.permissions import list_permissions_of_user_dispatch
+    ns_perms = list_permissions_of_user_dispatch(user.id).get(
+        'lexical_entries_and_entities', {})
+    override = 'create' in ns_perms.get('__all__', [])
+    allowed_persp_ids = set()
+    for k, actions in ns_perms.items():
+        if k == '__all__' or 'create' not in actions:
+            continue
+        if '_' in k:
+            cid_str, oid_str = k.split('_', 1)
+            allowed_persp_ids.add((int(cid_str), int(oid_str)))
 
-    wat = [o for o in groups]
-    override = False
-    ids = [{'client_id': o.subject_client_id,'object_id': o.subject_object_id} for o in groups]
-    for group in groups:
-        if group.subject_override:
-            override = True
-            break
     for par in req['move_list']:
         cli_id = par['client_id']
         obj_id = par['object_id']
@@ -657,7 +655,7 @@ def move_lexical_entry_bulk(request):
         can = True
         if parent:
             if not override:
-                if {'client_id': parent.parent_client_id, 'object_id': parent.parent_object_id} not in ids:
+                if (parent.parent_client_id, parent.parent_object_id) not in allowed_persp_ids:
                     can = False
             if can:
                 for ent in par['lexical_entries']:
@@ -667,7 +665,7 @@ def move_lexical_entry_bulk(request):
                     entry = DBSession.query(LexicalEntry).filter_by(client_id=client_id, object_id=object_id).first()
                     if entry:
                         if not override:
-                            if {'client_id': entry.parent_client_id, 'object_id': entry.parent_object_id} not in ids:
+                            if (entry.parent_client_id, entry.parent_object_id) not in allowed_persp_ids:
                                 can = False
 
                         if can:

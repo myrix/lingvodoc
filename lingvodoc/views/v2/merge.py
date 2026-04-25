@@ -399,78 +399,17 @@ def merge_suggestions_old(request):
     return json.dumps(results)
 
 
-def check_user_merge_permissions_direct(
-    user_id,
-    perspective_client_id,
-    perspective_object_id):
-    """
-    Checks if the user has permissions required to merge lexical entries and entities, i.e. permissions to
-    create and delete them, by direct DB query.
-
-    NOTE: replaced by check_user_merge_permissions.
-    """
-
-    if not user_id:
-        return False
-
-    user = DBSession.query(User).filter_by(id = user_id).first()
-
-    if not user:
-        return False
-
-    if user.id == 1:
-        return True
-
-    if not user.is_active:
-        return False
-
-    create_base_group = DBSession.query(BaseGroup).filter_by(
-        subject = 'lexical_entries_and_entities', action = 'create').first()
-
-    delete_base_group = DBSession.query(BaseGroup).filter_by(
-        subject = 'lexical_entries_and_entities', action = 'delete').first()
-
-    # Checking if user can create lexical entries and entities.
-
-    user_create = DBSession.query(user_to_group_association, Group).filter(and_(
-        user_to_group_association.c.user_id == user_id,
-        user_to_group_association.c.group_id == Group.id,
-        Group.base_group_id == create_base_group.id,
-        Group.subject_client_id == perspective_client_id,
-        Group.subject_object_id == perspective_object_id)).limit(1).count() > 0
-
-    organization_create = DBSession.query(
-        user_to_organization_association, organization_to_group_association, Group).filter(and_(
-            user_to_organization_association.c.user_id == user_id,
-            organization_to_group_association.c.organization_id ==
-                user_to_organization_association.c.organization_id,
-            organization_to_group_association.c.group_id == Group.id,
-            Group.base_group_id == create_base_group.id,
-            Group.subject_client_id == perspective_client_id,
-            Group.subject_object_id == perspective_object_id)).limit(1).count() > 0
-
-    # Checking if user can delete lexical entries and entities.
-
-    user_delete = DBSession.query(user_to_group_association, Group).filter(and_(
-        user_to_group_association.c.user_id == user_id,
-        user_to_group_association.c.group_id == Group.id,
-        Group.base_group_id == delete_base_group.id,
-        Group.subject_client_id == perspective_client_id,
-        Group.subject_object_id == perspective_object_id)).limit(1).count() > 0
-
-    organization_delete = DBSession.query(
-        user_to_organization_association, organization_to_group_association, Group).filter(and_(
-            user_to_organization_association.c.user_id == user_id,
-            organization_to_group_association.c.organization_id ==
-                user_to_organization_association.c.organization_id,
-            organization_to_group_association.c.group_id == Group.id,
-            Group.base_group_id == delete_base_group.id,
-            Group.subject_client_id == perspective_client_id,
-            Group.subject_object_id == perspective_object_id)).limit(1).count() > 0
-
-    # Returning final result.
-
-    return (user_create or organization_create and user_delete or organization_delete)
+# Chunk 11.7: deleted dead function `check_user_merge_permissions_direct`.
+# It was the legacy direct-SQL implementation; the docstring already noted
+# "NOTE: replaced by check_user_merge_permissions" (the dispatch-routed
+# version still present at line 476 below). Grep confirmed zero call sites.
+# Removed because (a) the SQL walks bypass dispatch (would diverge under
+# KETO_ENABLED=true), (b) the function has an apparent precedence bug
+# (`user_create or organization_create and user_delete or organization_delete`
+# evaluates to `user_create or (organization_create and user_delete) or
+# organization_delete` rather than the AND-of-OR shape the name implies)
+# that's vacuous in production (organization_to_group_association = 0 rows
+# per Open Q2 resolution) but would surface confusion if revived.
 
 
 def check_user_merge_permissions(
