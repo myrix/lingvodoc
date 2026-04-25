@@ -1,9 +1,7 @@
 from lingvodoc.models import (
-    BaseGroup,
     Client,
     DBSession,
     DictionaryPerspective,
-    Group,
     LexicalEntry,
     User,
     Entity,
@@ -21,7 +19,6 @@ from pyramid.httpexceptions import (
 from pyramid.view import view_config
 
 from sqlalchemy import (
-    func,
     or_,
     and_,
     tuple_
@@ -46,30 +43,79 @@ def basic_search(request):
                 field = DBSession.query(Field).filter_by(client_id=field_client_id, object_id=field_object_id).first()
 
             searchstring = request.params.get('searchstring')
-            group = DBSession.query(Group).filter(Group.subject_override == True).join(BaseGroup)\
-                    .filter(BaseGroup.subject=='lexical_entries_and_entities', BaseGroup.action=='view')\
-                    .join(User, Group.users).join(Client)\
-                    .filter(Client.id == request.authenticated_userid).first()
-            # print(group)
-            # if not group:
-            #     group = 1
+
+            # Chunk 11.7: replace direct Group×BaseGroup×user_to_group_association
+            # walks (was the wildcard-view check at original lines 49-52, the
+            # per-perspective JOIN filter at 100-104, and the BaseGroup-action
+            # filters at 126-130 / 133) with dispatch-routed checks. Wildcard
+            # check via check_dispatch_for_user(..., subject_id=None);
+            # per-perspective filter via tuple_().in_(allowed_set) where
+            # allowed_set is built from list_permissions_of_user_dispatch
+            # (Option B per chunk_11_7/README "Search basic_search filter").
+            from lingvodoc import acl
+            from lingvodoc.permissions import list_permissions_of_user_dispatch
+
+            authuserid = request.authenticated_userid
+            user = None
+            if authuserid:
+                client = DBSession.query(Client).filter_by(id=authuserid).first()
+                if client:
+                    user = DBSession.query(User).filter_by(id=client.user_id).first()
+            has_wildcard_view = (
+                user is not None and
+                acl.check_dispatch_for_user(
+                    user, 'view', 'lexical_entries_and_entities', None))
+
+            # Parse can_add_tags param early so allowed_set construction can
+            # decide between view-only and view∩create.
+            if can_add_tags:
+                if can_add_tags.lower() == 'false':
+                    can_add_tags = False
+                elif can_add_tags.lower() == 'true':
+                    can_add_tags = True
+                else:
+                    can_add_tags = None
+
             published_cursor = None
-            if group: # todo: change!!!!!
+            if has_wildcard_view:
                 results_cursor = DBSession.query(Entity).filter(Entity.content.like('%'+searchstring+'%'), Entity.marked_for_deletion == False)
-                # results_cursor = list()
                 if perspective_client_id and perspective_object_id:
                     results_cursor = results_cursor.join(LexicalEntry)\
                         .join(DictionaryPerspective)\
                         .filter(DictionaryPerspective.client_id == perspective_client_id,
                                 DictionaryPerspective.object_id == perspective_object_id)
+                # has_wildcard_view = user can view (and effectively create)
+                # everything → no per-perspective filter needed regardless of
+                # can_add_tags. (Pre-refactor, can_add_tags=True applied a
+                # cross-product BaseGroup filter that effectively passed all
+                # entities through, same result.)
             else:
+                # Build allowed perspective_id set from user's per-perspective
+                # permissions (drops wildcard '__all__' entry — wildcard case is
+                # handled by the has_wildcard_view branch above).
+                ns_perms = ({} if user is None
+                            else list_permissions_of_user_dispatch(user.id).get(
+                                'lexical_entries_and_entities', {}))
+                allowed_view_set = set()
+                allowed_create_set = set()
+                for k, actions in ns_perms.items():
+                    if k == '__all__' or '_' not in k:
+                        continue
+                    cid_str, oid_str = k.split('_', 1)
+                    pid = (int(cid_str), int(oid_str))
+                    if 'view' in actions:
+                        allowed_view_set.add(pid)
+                    if 'create' in actions:
+                        allowed_create_set.add(pid)
+                allowed_set = (allowed_view_set & allowed_create_set
+                               if can_add_tags else allowed_view_set)
+
                 results_cursor = DBSession.query(Entity)\
                     .join(Entity.parent)\
                     .join(DictionaryPerspective)
 
                 if not perspective_client_id or not perspective_object_id:
                     published_cursor = results_cursor
-                # results_cursor = list()
                 ignore_groups = False
 
                 subreq = Request.blank('/translation_service_search')
@@ -97,11 +143,13 @@ def basic_search(request):
                     published_cursor = results_cursor
 
                 if not ignore_groups:
-                    results_cursor = results_cursor.join(Group, and_(DictionaryPerspective.client_id == Group.subject_client_id, DictionaryPerspective.object_id == Group.subject_object_id ))\
-                        .join(BaseGroup)\
-                        .join(User, Group.users)\
-                        .join(Client)\
-                        .filter(Client.id == request.authenticated_userid, Entity.content.like('%'+searchstring+'%'), Entity.marked_for_deletion == False)
+                    # Replace original Group×BaseGroup×User×Client JOIN with
+                    # tuple IN filter against pre-fetched allowed_set.
+                    results_cursor = results_cursor.filter(
+                        Entity.content.like('%'+searchstring+'%'),
+                        Entity.marked_for_deletion == False,
+                        tuple_(DictionaryPerspective.client_id,
+                               DictionaryPerspective.object_id).in_(allowed_set))
                 else:
                     results_cursor = results_cursor.filter(Entity.content.like('%'+searchstring+'%'), Entity.marked_for_deletion == False)
                 if published_cursor:
@@ -115,24 +163,12 @@ def basic_search(request):
                      Entity.content.like('%'+searchstring+'%'))
             results = []
             entries = list()
-            if can_add_tags:
-                if can_add_tags.lower() == 'false':
-                    can_add_tags = False
-                elif can_add_tags.lower() == 'true':
-                    can_add_tags = True
-                else:
-                    can_add_tags = None
+            # Chunk 11.7: removed BaseGroup-action filters (originally at
+            # lines 126-130 / 133). The view/view∩create distinction is
+            # now baked into allowed_set construction in the else branch
+            # above; the has_wildcard_view branch needs no permission
+            # filtering at all.
 
-            if can_add_tags:
-                results_cursor = results_cursor \
-                    .filter(BaseGroup.subject == 'lexical_entries_and_entities',
-                            or_(BaseGroup.action == 'create', BaseGroup.action =='view'))\
-                    .group_by(Entity).having(func.count('*') == 2)
-                # results_cursor = list()
-            else:
-                results_cursor = results_cursor.filter(BaseGroup.subject=='lexical_entries_and_entities', BaseGroup.action=='view')
-
-            # print(results_cursor)
             if field:
                 results_cursor = results_cursor.join(DictionaryPerspective.dictionaryperspectivetofield).filter(
                     DictionaryPerspectiveToField.field == field)
