@@ -377,8 +377,14 @@ def configure_routes(config):
     config.add_route(name='new_client_server', pattern='/sync/client/server')
     config.add_route(name='check_version', pattern='/sync/version')
     config.add_route(name='version', pattern='/version')
-    config.add_route(name='create_group', pattern='/group',
-                     factory='lingvodoc.models.AuthenticatedAcl')
+    # Chunk 11.7: deleted POST /group route + create_group view in
+    # views/v2/views.py. Was a SQL-only WRITE site (constructed
+    # Group(id=req['id'], ...) directly, never reaching Keto). Local audit
+    # 2026-04-25 found ZERO callers across FE (lingvodoc-react/src) +
+    # backend + tests; deleted as bucket-C dead code. If a production-side
+    # access-log audit (which couldn't be done from dev environment)
+    # surfaces an external caller, resurrect from git history and refactor
+    # as Bucket A1 per chunk_11_7/README "SQL-only WRITE sites".
 
     # web-view #POST
     config.add_route(name='logout', pattern='/logout')  # tested

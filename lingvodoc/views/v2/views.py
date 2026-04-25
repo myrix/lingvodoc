@@ -968,39 +968,17 @@ def all_data_types(request):
     return response
 
 
-@view_config(route_name='create_group', renderer='json', request_method='POST',
-             permission='logged_in')  # todo: other permission?
-def create_group(request):
-    try:
-        variables = {'auth': request.authenticated_userid}
-
-        req = request.json_body
-        client = DBSession.query(Client).filter_by(id=variables['auth']).first()
-        if not client:
-            raise KeyError("Invalid client id (not registered on server). Try to logout and then login.",
-                           variables['auth'])
-        user = DBSession.query(User).filter_by(id=client.user_id).first()
-        if not user:
-            raise CommonException("This client id is orphaned. Try to logout and then login once more.")
-        if not DBSession.query(Group).filter_by(id=req['id']).first():
-            group = Group(id=req['id'],
-                          base_group_id=req['base_group_id'],
-                          subject_client_id=req['subject_client_id'],
-                          subject_object_id=req['subject_object_id'])
-            DBSession.add(group)
-            for user_id in req['users']:
-                curr_user = DBSession.query(User).filter_by(id=user_id).first()
-                # add_user_to_group idempotent; guard dropped.
-                add_user_to_group(curr_user, group)
-
-        return {}
-    except KeyError as e:
-        request.response.status = HTTPBadRequest.code
-        return {'error': str(e)}
-
-    except IntegrityError as e:
-        request.response.status = HTTPInternalServerError.code
-        return {'error': str(e)}
+# Chunk 11.7: deleted create_group view + its route declaration
+# (__init__.py:380). Was a SQL-only WRITE site that constructed
+# Group(id=req['id'], ...) directly, never reaching Keto. Local audit
+# 2026-04-25 found ZERO callers across FE / backend / tests; deleted as
+# bucket-C dead code. If a production-side access-log audit (which couldn't
+# be done from dev environment) surfaces an external caller, resurrect from
+# git history and refactor as Bucket A1 per chunk_11_7/README "SQL-only
+# WRITE sites": drop the explicit Group(...) construction; the per-user
+# add_user_to_group calls already dispatch through grant_dispatch (which
+# creates Group rows implicitly via grant_direct + Keto tuples via
+# grant_keto). The req['id'] field becomes ignored.
 
 
 @view_config(route_name='create_persp_to_field', renderer='json', request_method='POST',
