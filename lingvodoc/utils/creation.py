@@ -170,6 +170,7 @@ def create_perspective(id = (None, None),
         # via grant_dispatch(dedup=True) per (user, basegroup, subject_id).
         # Post-Chunk-12 the helper's BaseGroup lookup disappears;
         # callsite doesn't change.
+        # inline import: quick and simple to prevent potential circular dependency; can be investigated more closely and perhaps refactored in the future.
         from lingvodoc.permissions import (
             grant_default_permissions, PERSPECTIVE_DEFAULTS)
         grant_default_permissions(
@@ -220,6 +221,7 @@ def create_dbdictionary(id=None,
 
     if not object_id or add_group:
         # Chunk 11.5: see create_dbperspective for the full commentary.
+        # inline import: quick and simple to prevent potential circular dependency; can be investigated more closely and perhaps refactored in the future.
         from lingvodoc.permissions import (
             grant_default_permissions, DICTIONARY_DEFAULTS)
         grant_default_permissions(
@@ -343,6 +345,7 @@ def create_dblanguage(
     user = Client.get(client_id).user
 
     # Chunk 11.5: encapsulated default-permissions-on-create.
+    # inline import: quick and simple to prevent potential circular dependency; can be investigated more closely and perhaps refactored in the future.
     from lingvodoc.permissions import grant_default_permissions, LANGUAGE_DEFAULTS
     grant_default_permissions(
         users=[user],
@@ -711,6 +714,7 @@ def create_parser_result(
 # Json_input point to the method of file getting: if it's embedded in json, we need to decode it. If
 # it's uploaded via multipart form, it's just saved as-is.
 def create_object(request, content, obj, data_type, filename, json_input=True):
+    # inline import: quick and simple to prevent potential circular dependency; can be investigated more closely and perhaps refactored in the future.
     import errno
     # here will be object storage write as an option. Fallback (default) is filesystem write
     settings = request.registry.settings
@@ -768,6 +772,7 @@ def create_gists_with_atoms(translation_atoms, translation_gist_id, ids, gist_ty
                 translation_gist_client_id, translation_gist_object_id = translation_gist_id
             if not object_id:
                 # Chunk 11.5: encapsulated default-permissions-on-create.
+                # inline import: quick and simple to prevent potential circular dependency; can be investigated more closely and perhaps refactored in the future.
                 from lingvodoc.permissions import (
                     grant_default_permissions, TRANSLATION_GIST_DEFAULTS)
                 grant_default_permissions(
@@ -790,6 +795,7 @@ def create_gists_with_atoms(translation_atoms, translation_gist_id, ids, gist_ty
                     DBSession.flush()
                     if not object_id:
                         # Chunk 11.5: encapsulated default-permissions-on-create.
+                        # inline import: quick and simple to prevent potential circular dependency; can be investigated more closely and perhaps refactored in the future.
                         from lingvodoc.permissions import (
                             grant_default_permissions, TRANSLATION_ATOM_DEFAULTS)
                         grant_default_permissions(
@@ -880,6 +886,7 @@ def edit_role(dict_or_persp, user_id, role_id, client_id, organization=False, di
     if not role_id:
         return
 
+    # inline import: quick and simple to prevent potential circular dependency; can be investigated more closely and perhaps refactored in the future.
     from lingvodoc.permissions import (
         ROLE_ID_TO_NAME, DICTIONARY_DEFAULTS, PERSPECTIVE_DEFAULTS,
         grant_user_permission_by_pair, revoke_user_permission_by_pair,
@@ -908,6 +915,7 @@ def edit_role(dict_or_persp, user_id, role_id, client_id, organization=False, di
 
     # Chunk 11.7 amendment: permission gate via dispatch (was hand-rolled
     # group.users / org.groups walks). Org-derived perms vacuous per Open Q2.
+    # inline import: quick and simple to prevent potential circular dependency; can be investigated more closely and perhaps refactored in the future.
     from lingvodoc.acl import check_dispatch_for_user
 
     permitted = (

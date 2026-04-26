@@ -579,6 +579,7 @@ class ConnectLexicalEntries(graphene.Mutation):
         # (canonical permission API; respects KETO_ENABLED + SHADOW_MODE + the
         # deactivated-user gate). Preserves the wildcard-check-once optimization
         # by keeping create_override_flag as a separate up-front check.
+        # inline import: quick and simple to prevent potential circular dependency; can be investigated more closely and perhaps refactored in the future.
         from lingvodoc import acl
         _client_id = info.context["client_id"]
         _request = info.context.request

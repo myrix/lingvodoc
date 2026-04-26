@@ -179,6 +179,7 @@ class AcceptUserRequest(graphene.Mutation):
                         flag_modified(grant, 'owners')
                     # Chunk 11.8 refactor 2026-04-26: legacy `roles` fallback
                     # removed (Alembic B drops `roles` from existing data).
+                    # inline import: quick and simple to prevent potential circular dependency; can be investigated more closely and perhaps refactored in the future.
                     from lingvodoc.permissions import grant_user_permission_from_role_tuple
                     if grant.additional_metadata is not None:
                         role_tuples = grant.additional_metadata.get('role_tuples')
@@ -229,10 +230,12 @@ class AcceptUserRequest(graphene.Mutation):
                         tuple(rt)
                         for rt in grant.additional_metadata['role_tuples']}
 
+                    # inline import: quick and simple to prevent potential circular dependency; can be investigated more closely and perhaps refactored in the future.
                     from lingvodoc.permissions import (
                         grant_default_permissions, DICTIONARY_DEFAULTS,
                         PERSPECTIVE_DEFAULTS,
                     )
+                    # inline import: quick and simple to prevent potential circular dependency; can be investigated more closely and perhaps refactored in the future.
                     from lingvodoc.keto_client import encode_object as _enc
 
                     def _add_rt(rt):
@@ -403,6 +406,7 @@ class CreateGrantPermission(graphene.Mutation):
             raise ResponseError(message="Request already exists")
 
         # Chunk 9.3 Step 4: enumerate wildcard 'grant#approve' admins via Keto.
+        # inline import: quick and simple to prevent potential circular dependency; can be investigated more closely and perhaps refactored in the future.
         from lingvodoc import keto_client, permissions
         user_relations = permissions.list_permissions_on_object_dispatch('grant', keto_client.ALL)
         grantadmin_ids = sorted(
@@ -519,6 +523,7 @@ class AdministrateOrg(graphene.Mutation):
             raise ResponseError(message="Request already exists")
 
         # Chunk 9.3 Step 4: enumerate wildcard 'organization#approve' admins via Keto.
+        # inline import: quick and simple to prevent potential circular dependency; can be investigated more closely and perhaps refactored in the future.
         from lingvodoc import keto_client, permissions
         user_relations = permissions.list_permissions_on_object_dispatch('organization', keto_client.ALL)
         orgadmin_ids = sorted(

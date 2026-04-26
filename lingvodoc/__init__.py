@@ -872,6 +872,7 @@ def main(global_config, **settings):
     engine = engine_from_config(settings, 'sqlalchemy.')
     DBSession.configure(bind=engine)
     Base.metadata.bind = engine
+    # inline import: quick and simple to prevent potential circular dependency; can be investigated more closely and perhaps refactored in the future.
     from pyramid.config import Configurator
     config_file = global_config['__file__']
     parser = ConfigParser()
@@ -939,6 +940,7 @@ def main(global_config, **settings):
     # and the Chunk 9.5 poison_log flag (log_legacy_table_access); split
     # them off before passing endpoint-only kwargs to keto_client.
     if parser.has_section('keto'):
+        # inline import: quick and simple to prevent potential circular dependency; can be investigated more closely and perhaps refactored in the future.
         from lingvodoc import acl, keto_client
         keto_section = dict(parser.items('keto'))
         acl_kwargs = {}
@@ -991,6 +993,7 @@ def main(global_config, **settings):
             if isinstance(log_legacy, str):
                 log_legacy = log_legacy.strip().lower() in ('true', '1', 'yes', 'on')
             if log_legacy:
+                # inline import: quick and simple to prevent potential circular dependency; can be investigated more closely and perhaps refactored in the future.
                 from lingvodoc.scripts import poison_log
                 poison_log.install()
 

@@ -510,6 +510,7 @@ class Dictionary(LingvodocObjectType):  # tested
 
         if __debug_flag__:
 
+            # inline import: quick and simple to prevent potential circular dependency; can be investigated more closely and perhaps refactored in the future.
             import time
 
             t0 = time.time()
@@ -551,6 +552,7 @@ class Dictionary(LingvodocObjectType):  # tested
     @fetch_object()
     def resolve_tree(self, info):
 
+        # inline import: quick and simple to prevent potential circular dependency; can be investigated more closely and perhaps refactored in the future.
         from .gql_language import Language
 
         language_db = self.dbObject.parent
@@ -712,6 +714,7 @@ class Dictionary(LingvodocObjectType):  # tested
 
         # AST-gated language-ancestor preload — see plans/2026_04_21_test_stability/
         # Chunk 6 + scope-override note in rationale.md.
+        # inline import: quick and simple to prevent potential circular dependency; can be investigated more closely and perhaps refactored in the future.
         from .gql_language import preload_language_ancestors_for_perspectives
         preload_language_ancestors_for_perspectives(
             info, db_perspectives)
@@ -742,7 +745,9 @@ class Dictionary(LingvodocObjectType):  # tested
         # group.organizations which would also have been empty. Keto's
         # SubjectSet machinery for org-mediated grants is not enabled
         # (see Chunk 3 namespaces.ts future-use comment).
+        # inline import: quick and simple to prevent potential circular dependency; can be investigated more closely and perhaps refactored in the future.
         from lingvodoc.permissions import ROLE_CATALOG, ROLE_ID_TO_NAME
+        # inline import: quick and simple to prevent potential circular dependency; can be investigated more closely and perhaps refactored in the future.
         from lingvodoc import keto_client, permissions
 
         # Per-namespace lookup: dictionary-default basegroups split across
@@ -754,6 +759,7 @@ class Dictionary(LingvodocObjectType):  # tested
         # constants instead of querying BaseGroup.filter_by(dictionary_default=True).
         # Post-Chunk-12 the BaseGroup table disappears; this code path is then
         # fully Keto-plus-constants and needs no further change.
+        # inline import: quick and simple to prevent potential circular dependency; can be investigated more closely and perhaps refactored in the future.
         from lingvodoc.permissions import DICTIONARY_DEFAULTS
         defaults_by_ns = defaultdict(set)
         for ns, action in DICTIONARY_DEFAULTS:
@@ -1384,6 +1390,7 @@ mutation up{
             DBSession.flush()
             if not object_id:
                 # Chunk 11.5: encapsulated default-permissions-on-create.
+                # inline import: quick and simple to prevent potential circular dependency; can be investigated more closely and perhaps refactored in the future.
                 from lingvodoc.permissions import (
                     grant_default_permissions, TRANSLATION_ATOM_DEFAULTS)
                 grant_default_permissions(
@@ -1423,6 +1430,7 @@ class AddDictionaryRoles(graphene.Mutation):
     @staticmethod
     @acl_check_by_id("create", "dictionary_role")
     def mutate(root, info, **args):
+        # inline import: quick and simple to prevent potential circular dependency; can be investigated more closely and perhaps refactored in the future.
         from lingvodoc.permissions import resolve_role_ids
         dictionary_client_id, dictionary_object_id = args.get('id')
         user_id = args.get("user_id")
@@ -1472,6 +1480,7 @@ class DeleteDictionaryRoles(graphene.Mutation):
     @staticmethod
     @acl_check_by_id("delete", "dictionary_role")
     def mutate(root, info, **args):
+        # inline import: quick and simple to prevent potential circular dependency; can be investigated more closely and perhaps refactored in the future.
         from lingvodoc.permissions import resolve_role_ids
         dictionary_client_id, dictionary_object_id = args.get('id')
         user_id = args.get("user_id")

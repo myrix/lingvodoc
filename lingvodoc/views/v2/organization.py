@@ -94,6 +94,7 @@ def create_organization(request):  # TODO: test
         # org. (GraphQL's CreateOrganization uses ORGANIZATION_DEFAULTS
         # which is just ('organization', 'edit') — the REST asymmetry
         # pre-dates this refactor and is preserved as-is.)
+        # inline import: quick and simple to prevent potential circular dependency; can be investigated more closely and perhaps refactored in the future.
         from lingvodoc.permissions import grant_default_permissions
         # ('organization', 'members') removed 2026-04-26: org membership
         # is SQL-only post-revert decision (rationale.md "Org-membership:
@@ -175,6 +176,7 @@ def edit_organization(request):  # TODO: test
                 # approve/create/edit). Membership write
                 # (add/remove_user_to_organization) routes to SQL only post
                 # 2026-04-26 org-membership-revert decision.
+                # inline import: quick and simple to prevent potential circular dependency; can be investigated more closely and perhaps refactored in the future.
                 from lingvodoc.permissions import (
                     grant_default_permissions, revoke_default_permissions,
                     ORGANIZATION_MEMBERSHIP_DEFAULTS,

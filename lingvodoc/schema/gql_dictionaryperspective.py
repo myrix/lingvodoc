@@ -993,6 +993,7 @@ class DictionaryPerspective(LingvodocObjectType):
         # (c) specific on parent dictionary for dictionary_default basegroup;
         # under KETO_ENABLED that SQL would return empty for Keto-only grants,
         # falsely hiding perspectives the user actually has access to).
+        # inline import: quick and simple to prevent potential circular dependency; can be investigated more closely and perhaps refactored in the future.
         from lingvodoc import permissions as _perms
         user_perms = _perms.list_permissions_of_user_dispatch(user.id)
         persp_obj = f"{self.dbObject.client_id}_{self.dbObject.object_id}"
@@ -1635,11 +1636,14 @@ class DictionaryPerspective(LingvodocObjectType):
         # Chunk 9.3 Step 4: enumeration source migrated to Keto via
         # list_permissions_on_object. See gql_dictionary.resolve_roles for
         # the shape rationale; this is the perspective_default counterpart.
+        # inline import: quick and simple to prevent potential circular dependency; can be investigated more closely and perhaps refactored in the future.
         from lingvodoc.permissions import ROLE_CATALOG, ROLE_ID_TO_NAME
+        # inline import: quick and simple to prevent potential circular dependency; can be investigated more closely and perhaps refactored in the future.
         from lingvodoc import keto_client, permissions
 
         obj = f"{client_id}_{object_id}"
         # Chunk 11.5: see gql_dictionary.resolve_roles for commentary.
+        # inline import: quick and simple to prevent potential circular dependency; can be investigated more closely and perhaps refactored in the future.
         from lingvodoc.permissions import PERSPECTIVE_DEFAULTS
         defaults_by_ns = defaultdict(set)
         for ns, action in PERSPECTIVE_DEFAULTS:
@@ -1987,6 +1991,7 @@ class AddPerspectiveRoles(graphene.Mutation):
     @staticmethod
     @acl_check_by_id("create", "perspective_role")
     def mutate(root, info, **args):
+        # inline import: quick and simple to prevent potential circular dependency; can be investigated more closely and perhaps refactored in the future.
         from lingvodoc.permissions import resolve_role_ids
         perspective_client_id, perspective_object_id = args.get('id')
         user_id = args.get("user_id")
@@ -2028,6 +2033,7 @@ class DeletePerspectiveRoles(graphene.Mutation):
     @staticmethod
     @acl_check_by_id("delete", "perspective_role")
     def mutate(root, info, **args):
+        # inline import: quick and simple to prevent potential circular dependency; can be investigated more closely and perhaps refactored in the future.
         from lingvodoc.permissions import resolve_role_ids
         perspective_client_id, perspective_object_id = args.get('id')
         user_id = args.get("user_id")

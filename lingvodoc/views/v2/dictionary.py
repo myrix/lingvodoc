@@ -144,6 +144,7 @@ def create_dictionary(request):  # tested & in docs
             # add_user_to_group pattern was the suspected source of post-shadow
             # drift on dictionaries created via REST (as opposed to GraphQL's
             # CreateDictionary mutation, which went through utils/creation.py).
+            # inline import: quick and simple to prevent potential circular dependency; can be investigated more closely and perhaps refactored in the future.
             from lingvodoc.permissions import (
                 grant_default_permissions, DICTIONARY_DEFAULTS)
             grant_default_permissions(
@@ -331,6 +332,7 @@ def dictionary_copy(request):
         # Chunk 11.5: BaseGroup name-lookups replaced by permissions.py DEFAULTS
         # constants; direct Group+add_user_to_group pairs in copy_translation +
         # dictionary/perspective copies replaced by grant_default_permissions.
+        # inline import: quick and simple to prevent potential circular dependency; can be investigated more closely and perhaps refactored in the future.
         from lingvodoc.permissions import (
             grant_default_permissions,
             TRANSLATION_GIST_DEFAULTS, TRANSLATION_ATOM_DEFAULTS,
@@ -761,7 +763,9 @@ def view_dictionary_roles(request):  # tested & in docs
             # gql_dictionary.py).
             # Chunk 11.5: build role map from DICTIONARY_DEFAULTS +
             # BASEGROUP_NAMES constants instead of querying BaseGroup.
+            # inline import: quick and simple to prevent potential circular dependency; can be investigated more closely and perhaps refactored in the future.
             from lingvodoc import keto_client, permissions
+            # inline import: quick and simple to prevent potential circular dependency; can be investigated more closely and perhaps refactored in the future.
             from lingvodoc.permissions import DICTIONARY_DEFAULTS, BASEGROUP_NAMES
             obj = f"{client_id}_{object_id}"
 
@@ -877,10 +881,12 @@ def edit_dictionary_roles(request):  # tested & in docs
             # .append/remove`) neutralized to no-op + warning — feature is
             # vacuous in production (organization_to_group_association = 0
             # rows per Open Q2) and not mirrored to Keto.
+            # inline import: quick and simple to prevent potential circular dependency; can be investigated more closely and perhaps refactored in the future.
             from lingvodoc.permissions import (
                 BASEGROUP_NAMES_REVERSE, DICTIONARY_DEFAULTS,
                 grant_user_permission_by_pair,
             )
+            # inline import: quick and simple to prevent potential circular dependency; can be investigated more closely and perhaps refactored in the future.
             from lingvodoc import acl as _acl
 
             client = DBSession.query(Client).filter_by(id=request.authenticated_userid).first()
@@ -961,10 +967,12 @@ def delete_dictionary_roles(request):  # & in docs
     if dictionary:
         if not dictionary.marked_for_deletion:
             # Chunk 11.8 refactor 2026-04-26: same shape as edit_dictionary_roles.
+            # inline import: quick and simple to prevent potential circular dependency; can be investigated more closely and perhaps refactored in the future.
             from lingvodoc.permissions import (
                 BASEGROUP_NAMES_REVERSE, DICTIONARY_DEFAULTS,
                 revoke_user_permission_by_pair,
             )
+            # inline import: quick and simple to prevent potential circular dependency; can be investigated more closely and perhaps refactored in the future.
             from lingvodoc import acl as _acl
 
             client = DBSession.query(Client).filter_by(id=request.authenticated_userid).first()
@@ -1193,6 +1201,7 @@ def dictionaries_list(request):  # TODO: test
         # that returns stale data because Keto-only grants don't appear in
         # SQL. Same shape as the query.py:2238 LOOK AT ME site migrated in
         # Chunk 9.3 Phase 4a; this site was a parallel miss.
+        # inline import: quick and simple to prevent potential circular dependency; can be investigated more closely and perhaps refactored in the future.
         from lingvodoc import permissions as _perms
         user_perms = _perms.list_permissions_of_user_dispatch(user.id)
         # Two-pass: (1) check for wildcard admin grants on any default
@@ -1307,7 +1316,9 @@ def published_dictionaries_list(request):  # tested.   # TODO: test with org
         # (2) dictionary in target state, (3) user has a grant on the
         # perspective (via Group.users join). The third branch becomes:
         # tuple_(persp.client_id, persp.object_id).in_(allowed_set).
+        # inline import: quick and simple to prevent potential circular dependency; can be investigated more closely and perhaps refactored in the future.
         from sqlalchemy import tuple_ as _tuple_, literal as _literal
+        # inline import: quick and simple to prevent potential circular dependency; can be investigated more closely and perhaps refactored in the future.
         from lingvodoc import permissions as _perms
         allowed_persps = set()
         if user is not None:

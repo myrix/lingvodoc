@@ -88,6 +88,7 @@ def new_user(login, name, email, password, year, month, day):
     # Keto tuple object is '__all__'. grant_default_permissions with
     # subject_override=True handles this shape identically to per-object
     # grants otherwise.
+    # inline import: quick and simple to prevent potential circular dependency; can be investigated more closely and perhaps refactored in the future.
     from lingvodoc.permissions import (
         grant_default_permissions, NEW_USER_WILDCARDS)
     grant_default_permissions(
@@ -375,6 +376,7 @@ def sync_signin(request):
 
 @view_config(route_name='desk_signin', renderer='json', request_method='POST')
 def desk_signin(request):
+    # inline import: quick and simple to prevent potential circular dependency; can be investigated more closely and perhaps refactored in the future.
     import requests
     req = request.json_body
     req['desktop'] = True
@@ -637,7 +639,9 @@ def get_user_info(request):  # tested
         # (namespace, action) → BaseGroup map for name lookup; decode each
         # Keto object string back into the subject_client_id / subject_object_id
         # / subject_override shape the wire format expects.
+        # inline import: quick and simple to prevent potential circular dependency; can be investigated more closely and perhaps refactored in the future.
         from lingvodoc import keto_client, permissions
+        # inline import: quick and simple to prevent potential circular dependency; can be investigated more closely and perhaps refactored in the future.
         from lingvodoc.models import BaseGroup as _BaseGroup
         rel_to_base = {
             (b.subject, b.action): b
@@ -684,6 +688,7 @@ def get_user_info(request):  # tested
 
 @view_config(route_name='get_user_info', renderer='json', request_method='PUT')
 def edit_user_info(request):  # TODO: test
+    # inline import: quick and simple to prevent potential circular dependency; can be investigated more closely and perhaps refactored in the future.
     from passlib.hash import bcrypt
     response = dict()
 

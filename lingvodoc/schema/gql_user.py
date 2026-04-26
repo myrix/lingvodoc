@@ -139,6 +139,7 @@ class CreateUser(graphene.Mutation):
 
         # Chunk 11.5: encapsulated new-user wildcard grants, matching
         # views/v2/user_and_login.py:new_user.
+        # inline import: quick and simple to prevent potential circular dependency; can be investigated more closely and perhaps refactored in the future.
         from lingvodoc.permissions import (
             grant_default_permissions, NEW_USER_WILDCARDS)
         grant_default_permissions(

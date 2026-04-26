@@ -33,6 +33,7 @@ class _BaseGroupRow:
                  'perspective_default', 'created_at')
 
     def __init__(self, subject, action):
+        # inline import: quick and simple to prevent potential circular dependency; can be investigated more closely and perhaps refactored in the future.
         from lingvodoc.permissions import (
             ROLE_CATALOG, BASEGROUP_NAMES,
             DICTIONARY_DEFAULTS, PERSPECTIVE_DEFAULTS)
@@ -113,6 +114,7 @@ class AddUserToBasegroup(graphene.Mutation):
 
         # Chunk 11.8 refactor: BASEGROUP_NAMES_REVERSE constant lookup
         # replaces dbBaseGroup.filter(name=...).first().
+        # inline import: quick and simple to prevent potential circular dependency; can be investigated more closely and perhaps refactored in the future.
         from lingvodoc.permissions import (
             BASEGROUP_NAMES_REVERSE, grant_user_permission_by_pair)
         pair = BASEGROUP_NAMES_REVERSE.get(basegroup_name)

@@ -45,8 +45,11 @@ def main():
     log.info('[keto-verify-G] running post-Chunk-12 (Keto-only write checks)')
     request = pyramid_env['request']
 
+    # inline import: quick and simple to prevent potential circular dependency; can be investigated more closely and perhaps refactored in the future.
     from lingvodoc import keto_client
+    # inline import: quick and simple to prevent potential circular dependency; can be investigated more closely and perhaps refactored in the future.
     from lingvodoc.acl import check_keto
+    # inline import: quick and simple to prevent potential circular dependency; can be investigated more closely and perhaps refactored in the future.
     from lingvodoc.models import (
         Client,
         DBSession,
@@ -54,6 +57,7 @@ def main():
         Organization,
         User,
     )
+    # inline import: quick and simple to prevent potential circular dependency; can be investigated more closely and perhaps refactored in the future.
     from lingvodoc.permissions import (
         add_user_to_organization,
         grant_user_permission_by_pair,

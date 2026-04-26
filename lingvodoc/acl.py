@@ -122,6 +122,7 @@ def check_keto_for_user(user, action, subject, subject_id):
     Includes: approve_entities bypass + deactivated-user gate + Keto
     BatchCheck of (specific-object, __all__) per Chunk 1.
     """
+    # inline import: quick and simple to prevent potential circular dependency; can be investigated more closely and perhaps refactored in the future.
     from lingvodoc import keto_client
 
     # Pre-check 2: approve_entities perspective-state bypass.

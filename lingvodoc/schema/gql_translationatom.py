@@ -145,6 +145,7 @@ class CreateTranslationAtom(graphene.Mutation):
 
             if not object_id:
                 # Chunk 11.5: encapsulated default-permissions-on-create.
+                # inline import: quick and simple to prevent potential circular dependency; can be investigated more closely and perhaps refactored in the future.
                 from lingvodoc.permissions import (
                     grant_default_permissions, TRANSLATION_ATOM_DEFAULTS)
                 grant_default_permissions(

@@ -325,6 +325,7 @@ class CreateEntity(graphene.Mutation):
             # create_flag became False, accepted stayed False, FE markup
             # file-list filtered out unaccepted entity → upload-link xpath
             # timeout in test_parser_* + test_eaf_corpus_conversion families).
+            # inline import: quick and simple to prevent potential circular dependency; can be investigated more closely and perhaps refactored in the future.
             from lingvodoc import acl
             create_flag = acl.check_dispatch_for_user(
                 context.user, 'create', 'lexical_entries_and_entities',

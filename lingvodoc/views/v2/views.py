@@ -313,6 +313,7 @@ def testing(request):
                         le_objecttoc.marked_for_deletion = False
                         i+=1
 
+                    # inline import: quick and simple to prevent potential circular dependency; can be investigated more closely and perhaps refactored in the future.
                     import collections
                     sort = collections.defaultdict(dict)
                     for e in entities:
@@ -600,6 +601,7 @@ def garbage_collector(request):
     :param request:
     :return:
     """
+    # inline import: quick and simple to prevent potential circular dependency; can be investigated more closely and perhaps refactored in the future.
     from lingvodoc.utils import garbage_collector
     collection_time = datetime.datetime.now(datetime.timezone.utc).timestamp()
     null_entities = garbage_collector.get_null_entities()

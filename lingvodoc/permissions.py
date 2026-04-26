@@ -540,6 +540,7 @@ def acl_by_groups_keto(object_id, client_id, subject, request):
     """Keto-derived ACL. Returns (Allow, Authenticated, action) tuples
     + per-resource Everyone-view fast-path for Published perspectives.
     """
+    # inline import: quick and simple to prevent potential circular dependency; can be investigated more closely and perhaps refactored in the future.
     from lingvodoc.models import Client, DictionaryPerspective
 
     acls = []
@@ -584,6 +585,7 @@ def acl_by_groups_dispatch(object_id, client_id, subject, request):
 
 def acl_by_groups_single_id_keto(object_id, subject, request):
     """Keto-derived single-int ACL (organization namespace)."""
+    # inline import: quick and simple to prevent potential circular dependency; can be investigated more closely and perhaps refactored in the future.
     from lingvodoc.models import Client
 
     acls = []
@@ -615,6 +617,7 @@ def acl_by_groups_single_id_dispatch(object_id, subject, request):
 
 def acl_by_subject_override_keto(subject, request):
     """Keto-derived wildcard-only ACL (grant namespace)."""
+    # inline import: quick and simple to prevent potential circular dependency; can be investigated more closely and perhaps refactored in the future.
     from lingvodoc.models import Client
 
     acls = []

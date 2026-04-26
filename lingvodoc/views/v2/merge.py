@@ -121,6 +121,7 @@ def merge_dictionaries(request):  # TODO: test
         # check_dispatch_for_user per subject. Dispatch's batch_check
         # collapses specific + wildcard, so the explicit override-Group
         # check is no longer needed.
+        # inline import: quick and simple to prevent potential circular dependency; can be investigated more closely and perhaps refactored in the future.
         from lingvodoc.acl import check_dispatch_for_user
         if not user.is_active:
             raise KeyError("Not enough permission to do that")
@@ -166,6 +167,7 @@ def merge_dictionaries(request):  # TODO: test
             # bug preserved across the Chunk 9.3 migration. The new helper
             # doesn't construct Group rows at all (dispatch backends handle
             # lookup-or-create internally), so the swap is implicitly fixed.
+            # inline import: quick and simple to prevent potential circular dependency; can be investigated more closely and perhaps refactored in the future.
             from lingvodoc.permissions import (
                 move_users_between_subjects, DICTIONARY_DEFAULTS)
             move_users_between_subjects(
@@ -298,6 +300,7 @@ def merge_perspectives_api(request):  # TODO: test
                             if 'new_type_name' in field:
                                 ent.entity_type = field['new_type_name']
             # Chunk 11.5: perspective merge — same pattern as dict merge above.
+            # inline import: quick and simple to prevent potential circular dependency; can be investigated more closely and perhaps refactored in the future.
             from lingvodoc.permissions import (
                 move_users_between_subjects, PERSPECTIVE_DEFAULTS)
             move_users_between_subjects(

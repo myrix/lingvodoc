@@ -418,6 +418,7 @@ def convert_start(ids, corpora_inf, columns_inf, mode, cache_kwargs, sqlalchemy_
     """
     initialize_cache(cache_kwargs)
     global CACHE
+    # inline import: quick and simple to prevent potential circular dependency; can be investigated more closely and perhaps refactored in the future.
     from lingvodoc.cache.caching import CACHE
     try:
         with transaction.manager:

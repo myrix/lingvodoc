@@ -157,6 +157,7 @@ class CreateOrganization(graphene.Mutation):
 
         # Organization creator can edit it. Chunk 11.5: encapsulated via
         # grant_default_permissions + ORGANIZATION_DEFAULTS constant.
+        # inline import: quick and simple to prevent potential circular dependency; can be investigated more closely and perhaps refactored in the future.
         from lingvodoc.permissions import (
             grant_default_permissions, ORGANIZATION_DEFAULTS)
         grant_default_permissions(
@@ -231,6 +232,7 @@ class UpdateOrganization(graphene.Mutation):
         # Chunk 11.8 refactor 2026-04-26: BaseGroup enumeration +
         # per-Group dispatch replaced with grant_default_permissions /
         # revoke_default_permissions over ORGANIZATION_MEMBERSHIP_DEFAULTS.
+        # inline import: quick and simple to prevent potential circular dependency; can be investigated more closely and perhaps refactored in the future.
         from lingvodoc.permissions import (
             grant_default_permissions, revoke_default_permissions,
             ORGANIZATION_MEMBERSHIP_DEFAULTS,

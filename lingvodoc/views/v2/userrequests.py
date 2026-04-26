@@ -151,6 +151,7 @@ def accept_userrequest(request):
                 # Chunk 11.8 refactor 2026-04-26: legacy `roles` fallback
                 # removed (Alembic B drops `roles` from existing data).
                 # role_tuples is now the canonical storage shape.
+                # inline import: quick and simple to prevent potential circular dependency; can be investigated more closely and perhaps refactored in the future.
                 from lingvodoc.permissions import grant_user_permission_from_role_tuple
                 if grant.additional_metadata is not None:
                     role_tuples = grant.additional_metadata.get('role_tuples')
@@ -219,10 +220,12 @@ def accept_userrequest(request):
                 # accept handler can replay them.
                 if grant.additional_metadata.get('role_tuples', None) is None:
                     grant.additional_metadata['role_tuples'] = list()
+                # inline import: quick and simple to prevent potential circular dependency; can be investigated more closely and perhaps refactored in the future.
                 from lingvodoc.permissions import (
                     grant_default_permissions, DICTIONARY_DEFAULTS,
                     PERSPECTIVE_DEFAULTS,
                 )
+                # inline import: quick and simple to prevent potential circular dependency; can be investigated more closely and perhaps refactored in the future.
                 from lingvodoc.keto_client import encode_object as _enc
 
                 def _add_rt(rt):
@@ -363,6 +366,7 @@ def get_grant_permission(request):
         # ...).one()` then `for user in group.users` SQL ORM walk; under
         # KETO_ENABLED that returns stale data — admins added via
         # AddUserToBasegroup post-cutover wouldn't appear in the SQL backref).
+        # inline import: quick and simple to prevent potential circular dependency; can be investigated more closely and perhaps refactored in the future.
         from lingvodoc.permissions import list_permissions_on_object_dispatch as _lpo
         keto_data = _lpo('grant', '__all__')
         grantadmin_ids = [uid for uid, actions in keto_data.items()
@@ -431,9 +435,11 @@ def add_dictionary_to_grant_admin(request):
                 role_tuple_set = {
                     tuple(rt) for rt in grant.additional_metadata['role_tuples']}
 
+                # inline import: quick and simple to prevent potential circular dependency; can be investigated more closely and perhaps refactored in the future.
                 from lingvodoc.permissions import (
                     grant_default_permissions, DICTIONARY_DEFAULTS,
                 )
+                # inline import: quick and simple to prevent potential circular dependency; can be investigated more closely and perhaps refactored in the future.
                 from lingvodoc.keto_client import encode_object as _enc
 
                 if grant_admins:
@@ -552,6 +558,7 @@ def administrate_org(request):
         # Chunk 11.7 amendment 2026-04-26: route through dispatch (same
         # bypass shape as the `grant#approve` admin lookup above ~line 380;
         # under KETO_ENABLED `group.users` SQL backref returns stale data).
+        # inline import: quick and simple to prevent potential circular dependency; can be investigated more closely and perhaps refactored in the future.
         from lingvodoc.permissions import list_permissions_on_object_dispatch as _lpo
         keto_data = _lpo('organization', '__all__')
         orgadmin_ids = [uid for uid, actions in keto_data.items()

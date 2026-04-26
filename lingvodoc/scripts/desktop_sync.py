@@ -190,6 +190,7 @@ def object_file_path(obj, base_path, filename, create_dir=False):
 
 
 def create_object(content, obj, data_type, filename, storage, json_input=True):
+    # inline import: quick and simple to prevent potential circular dependency; can be investigated more closely and perhaps refactored in the future.
     import errno
     storage_path, filename = object_file_path(obj, storage["path"], filename, True)
     directory = os.path.dirname(storage_path)  # TODO: find out, why object_file_path were not creating dir

@@ -196,6 +196,7 @@ def create_language(request):  # tested & in docs
         if not object_id:
             # Chunk 11.5: encapsulated default-permissions-on-create, matching
             # utils/creation.py:create_dblanguage.
+            # inline import: quick and simple to prevent potential circular dependency; can be investigated more closely and perhaps refactored in the future.
             from lingvodoc.permissions import (
                 grant_default_permissions, LANGUAGE_DEFAULTS)
             grant_default_permissions(

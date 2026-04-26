@@ -193,6 +193,7 @@ def data_init(manager, accounts, dbname):
             with open(os.path.dirname(__file__) + '/translations_base.json', 'r') as json_file:
                 translations = json.loads(json_file.read())
         except Exception as e:
+            # inline import: quick and simple to prevent potential circular dependency; can be investigated more closely and perhaps refactored in the future.
             import traceback
             print('couldn\'t read json file with translations')
             print(e.args)
@@ -210,10 +211,12 @@ def data_init(manager, accounts, dbname):
         # Translation gists for the 33 role-name strings (cosmetic — used
         # by the FE for role labels). Iterate the canonical name list from
         # permissions.BASEGROUP_NAMES.
+        # inline import: quick and simple to prevent potential circular dependency; can be investigated more closely and perhaps refactored in the future.
         from lingvodoc.permissions import (
             BASEGROUP_NAMES,
             _keto_write_tuples_safe,
         )
+        # inline import: quick and simple to prevent potential circular dependency; can be investigated more closely and perhaps refactored in the future.
         from lingvodoc import keto_client
 
         for role_name in BASEGROUP_NAMES.values():
@@ -247,7 +250,9 @@ def data_init(manager, accounts, dbname):
                 # Test-user wildcard create-permissions seed (4 wildcards
                 # equivalent to the legacy 'Can create dictionaries/languages/
                 # organizations/translation strings' grants).
+                # inline import: quick and simple to prevent potential circular dependency; can be investigated more closely and perhaps refactored in the future.
                 from lingvodoc import keto_client
+                # inline import: quick and simple to prevent potential circular dependency; can be investigated more closely and perhaps refactored in the future.
                 from lingvodoc.permissions import _keto_write_tuples_safe
                 test_wildcards = [
                     ('dictionary', 'create'),
@@ -295,6 +300,7 @@ def data_init(manager, accounts, dbname):
                 DBSession.add(test_dict)
                 DBSession.flush()
                 # Test-dict default-role grants for test_account → Keto.
+                # inline import: quick and simple to prevent potential circular dependency; can be investigated more closely and perhaps refactored in the future.
                 from lingvodoc.permissions import (
                     grant_default_permissions, DICTIONARY_DEFAULTS)
                 grant_default_permissions(
@@ -312,6 +318,7 @@ def data_init(manager, accounts, dbname):
                 DBSession.add(test_persp)
                 DBSession.flush()
                 # Test-persp default-role grants for test_account → Keto.
+                # inline import: quick and simple to prevent potential circular dependency; can be investigated more closely and perhaps refactored in the future.
                 from lingvodoc.permissions import PERSPECTIVE_DEFAULTS
                 grant_default_permissions(
                     [test_account],
@@ -431,6 +438,7 @@ def data_init(manager, accounts, dbname):
                 # Chunk 12: `base_groups` list was deleted with the legacy
                 # seed; the role id "Can edit dictionary status" maps to
                 # ('dictionary_status', 'edit') → ROLE_CATALOG['dictionary_status_edit'].
+                # inline import: quick and simple to prevent potential circular dependency; can be investigated more closely and perhaps refactored in the future.
                 from lingvodoc.permissions import ROLE_CATALOG
                 edit_role(test_dict, test_account.id,
                           ROLE_CATALOG['dictionary_status_edit'],
@@ -505,6 +513,7 @@ def data_init(manager, accounts, dbname):
                 '''
 
             except Exception as e:
+                # inline import: quick and simple to prevent potential circular dependency; can be investigated more closely and perhaps refactored in the future.
                 import traceback
                 print('couldn\'t create all test data')
                 print(e.args)

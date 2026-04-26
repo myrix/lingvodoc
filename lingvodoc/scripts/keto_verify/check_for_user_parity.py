@@ -113,7 +113,9 @@ def main():
     log = logging.getLogger('keto-verify-I')
     random.seed(args.seed)
 
+    # inline import: quick and simple to prevent potential circular dependency; can be investigated more closely and perhaps refactored in the future.
     from lingvodoc import acl
+    # inline import: quick and simple to prevent potential circular dependency; can be investigated more closely and perhaps refactored in the future.
     from lingvodoc.models import (
         DBSession,
         User,
@@ -121,6 +123,7 @@ def main():
     # Chunk 9.5 — opt out of poison_log: this procedure legitimately
     # calls check_direct_for_user (via check_shadow_for_user) which
     # reads legacy tables. No-op if poison_log is not installed.
+    # inline import: quick and simple to prevent potential circular dependency; can be investigated more closely and perhaps refactored in the future.
     from lingvodoc.scripts import poison_log
     poison_log.disable()
 

@@ -37,7 +37,9 @@ def main():
     log = logging.getLogger('keto-verify-D')
     random.seed(args.seed)
 
+    # inline import: quick and simple to prevent potential circular dependency; can be investigated more closely and perhaps refactored in the future.
     from lingvodoc import keto_client
+    # inline import: quick and simple to prevent potential circular dependency; can be investigated more closely and perhaps refactored in the future.
     from lingvodoc.models import (
         DBSession,
         User,
@@ -45,6 +47,7 @@ def main():
     # Chunk 9.5 — opt out of poison_log: this procedure LEGITIMATELY reads
     # legacy tables as the SQL-side of parity check. No-op if poison_log
     # is not installed.
+    # inline import: quick and simple to prevent potential circular dependency; can be investigated more closely and perhaps refactored in the future.
     from lingvodoc.scripts import poison_log
     poison_log.disable()
 

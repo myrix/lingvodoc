@@ -2328,6 +2328,7 @@ class ACLMixin(object):
     def __acl__(self):
         # Chunk 11.9: route through dispatch; pass request so the _keto
         # branch can resolve self.request.authenticated_userid.
+        # inline import: quick and simple to prevent potential circular dependency; can be investigated more closely and perhaps refactored in the future.
         from lingvodoc.permissions import acl_by_groups_dispatch
         object_id = self.request.matchdict.get(self.object_id, None)
         client_id = self.request.matchdict.get(self.client_id, None)
@@ -2344,6 +2345,7 @@ class SimpleAclMixin(object):
 
     def __acl__(self):
         # Chunk 11.9: route through dispatch; pass request through.
+        # inline import: quick and simple to prevent potential circular dependency; can be investigated more closely and perhaps refactored in the future.
         from lingvodoc.permissions import acl_by_groups_single_id_dispatch
         id = self.request.matchdict.get(self.id, None)
         return acl_by_groups_single_id_dispatch(id, self.subject, self.request)
@@ -2359,6 +2361,7 @@ class NoIdAclMixin(object):
 
     def __acl__(self):
         # Chunk 11.9: route through dispatch; pass request through.
+        # inline import: quick and simple to prevent potential circular dependency; can be investigated more closely and perhaps refactored in the future.
         from lingvodoc.permissions import acl_by_subject_override_dispatch
         return acl_by_subject_override_dispatch(self.subject, self.request)
 
@@ -2470,6 +2473,7 @@ class PerspectiveEntityAcl(ACLMixin):
 
     def __acl__(self):
         # Chunk 11.9: route through dispatch; pass self.request.
+        # inline import: quick and simple to prevent potential circular dependency; can be investigated more closely and perhaps refactored in the future.
         from lingvodoc.permissions import acl_by_groups_dispatch
         object_id = self.request.matchdict.get('object_id', None)
         client_id = self.request.matchdict.get('client_id', None)
@@ -2491,6 +2495,7 @@ class LexicalViewAcl(ACLMixin):
 
     def __acl__(self):
         # Chunk 11.9: route through dispatch; pass self.request.
+        # inline import: quick and simple to prevent potential circular dependency; can be investigated more closely and perhaps refactored in the future.
         from lingvodoc.permissions import acl_by_groups_dispatch
         acls = []
         object_id = self.request.matchdict['object_id']

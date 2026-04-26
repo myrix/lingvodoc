@@ -1655,7 +1655,9 @@ class Query(graphene.ObjectType):
         # is replaced with the static BASEGROUP_NAMES constant from
         # permissions.py (same (subject, action) → name mapping the SQL
         # table held).
+        # inline import: quick and simple to prevent potential circular dependency; can be investigated more closely and perhaps refactored in the future.
         from lingvodoc import keto_client, permissions
+        # inline import: quick and simple to prevent potential circular dependency; can be investigated more closely and perhaps refactored in the future.
         from lingvodoc.permissions import BASEGROUP_NAMES
 
         seen = set()
@@ -1895,6 +1897,7 @@ class Query(graphene.ObjectType):
         # KETO_ENABLED those would return empty for Keto-only grants).
         # Pre-fetch user permissions once, extract per-(namespace, action)
         # perspective ID sets, then look up dbPerspective rows by ID.
+        # inline import: quick and simple to prevent potential circular dependency; can be investigated more closely and perhaps refactored in the future.
         from lingvodoc import permissions as _perms
         user_perms = _perms.list_permissions_of_user_dispatch(user_id)
 
@@ -2276,7 +2279,9 @@ class Query(graphene.ObjectType):
                 # `(subject, action) → BaseGroup` SQL lookup with set
                 # membership against the static DICTIONARY_DEFAULTS and
                 # PERSPECTIVE_DEFAULTS constants from permissions.py.
+                # inline import: quick and simple to prevent potential circular dependency; can be investigated more closely and perhaps refactored in the future.
                 from lingvodoc import keto_client, permissions
+                # inline import: quick and simple to prevent potential circular dependency; can be investigated more closely and perhaps refactored in the future.
                 from lingvodoc.permissions import (
                     DICTIONARY_DEFAULTS, PERSPECTIVE_DEFAULTS, BASEGROUP_NAMES)
                 dict_defaults_set = set(DICTIONARY_DEFAULTS)
@@ -3773,6 +3778,7 @@ class Query(graphene.ObjectType):
         # hand-rolled SQL on dbGroup × dbBaseGroup × dbGroup.users for
         # wildcard-grant check; under KETO_ENABLED that SQL would return
         # nothing for Keto-only wildcard grants).
+        # inline import: quick and simple to prevent potential circular dependency; can be investigated more closely and perhaps refactored in the future.
         from lingvodoc import acl as _acl
         client = DBSession.query(Client).filter_by(id=client_id).first()
         has_wildcard_view = bool(
@@ -3876,6 +3882,7 @@ class Query(graphene.ObjectType):
             # Same Option B pattern as the basic_search refactor in 11.7
             # Phase B: pre-fetch the user's allowed perspective IDs, build a
             # tuple_().in_() filter on the result-set cursor.
+            # inline import: quick and simple to prevent potential circular dependency; can be investigated more closely and perhaps refactored in the future.
             from lingvodoc import permissions as _perms
             user_perms = (
                 _perms.list_permissions_of_user_dispatch(client.user.id)
@@ -4166,7 +4173,9 @@ class Query(graphene.ObjectType):
     def resolve_all_basegroups(self, info):  # tested
         # Chunk 12: BaseGroup table gone — synthesize from BASEGROUP_NAMES
         # via the same _BaseGroupRow shape gql_basegroup.AddUserToBasegroup uses.
+        # inline import: quick and simple to prevent potential circular dependency; can be investigated more closely and perhaps refactored in the future.
         from lingvodoc.permissions import BASEGROUP_NAMES
+        # inline import: quick and simple to prevent potential circular dependency; can be investigated more closely and perhaps refactored in the future.
         from lingvodoc.schema.gql_basegroup import _BaseGroupRow
         basegroups = list()
         for (subject, action) in BASEGROUP_NAMES.keys():
@@ -6855,6 +6864,7 @@ class AddRolesBulk(graphene.Mutation):
         # Getting permission groups info. Chunk 11.5: derive from
         # DICTIONARY_DEFAULTS / PERSPECTIVE_DEFAULTS + ROLE_CATALOG
         # constants instead of querying BaseGroup.
+        # inline import: quick and simple to prevent potential circular dependency; can be investigated more closely and perhaps refactored in the future.
         from lingvodoc.permissions import (
             DICTIONARY_DEFAULTS, PERSPECTIVE_DEFAULTS, ROLE_CATALOG)
         dictionary_group_list = [ROLE_CATALOG[f"{ns}_{action}"]
