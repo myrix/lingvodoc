@@ -1,28 +1,33 @@
 """drop legacy permission tables (post-Keto cutover)
 
 Revision ID: k4t0dr0plegacy
-Revises: b0148e63e586
-Create Date: 2026-04-24 00:00:00.000000
+Revises: c11800b0d000
+Create Date: 2026-04-26 19:30:00.000000
 
-DRAFT — to be applied as the final step of Chunk 12 (committed removal),
-ONLY after Chunks 7.5, 7.9, 8, 9, 9.3, 9.5, 10, 11 are complete and
-production has been on Keto for the bake-in period.
+Chunk 12 — final cleanup. Drops the four legacy permission tables.
 
-Dropping the four legacy permission tables that have been carried via
-dual-write since Chunk 9 but no longer have any reader in code (per Chunk
-9.5 runtime poisoning verification clean run + Chunk 11 shadow window
-zero-mismatch criterion).
+Prerequisites: Chunks 11.7 (Alembic A: role_tuples copy), 11.8 (Alembic
+B: drop grant.additional_metadata['roles']), 11.5 (dispatch refactor),
+11.9 (REST traversal-ACL refactor) all complete; production has been on
+`[keto] enabled = true` for ≥7 days clean operation.
 
-WARNING: Downgrade is structural-only — recreates the empty tables.
-Cannot reconstruct dropped data. If a rollback is needed for Keto-
-related issues, see the Chunk 10 config-flag rollback (sub-minute
-mitigation via [keto] enabled = false), NOT this alembic downgrade.
+After this migration, BaseGroup / Group / user_to_group_association /
+organization_to_group_association no longer exist. The post-Chunk-12
+code removed the corresponding ORM classes from `lingvodoc.models` and
+all live callers route through Keto via permissions.py + acl.py.
+
+WARNING: One-way migration. Downgrade recreates the empty tables but
+cannot reconstruct data. If a rollback is needed for Keto-related
+issues post-cutover, restore from a pre-Chunk-12 backup per
+`reference/restore_from_backup.md` — the Chunk 10 config-flag rollback
+(`[keto] enabled = false`) is no longer functional post-Chunk-12 (the
+code that the flag-false branch routes to is deleted).
 
 """
 
 # revision identifiers, used by Alembic.
 revision = 'k4t0dr0plegacy'
-down_revision = 'b0148e63e586'
+down_revision = 'c11800b0d000'
 branch_labels = None
 depends_on = None
 
