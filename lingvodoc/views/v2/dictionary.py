@@ -1304,26 +1304,45 @@ def published_dictionaries_list(request):  # tested.   # TODO: test with org
 
     if visible:
         user = Client.get_user_by_client_id(authenticated_userid(request))
-        # visible_persps = [(-1, -1)] #hack to avoid empty in_
-        # if user:
-        #     for group in user.groups:
-        #         if group.base_group_id == 21 or group.base_group_id == 22:
-        #             visible_persps.append((group.subject_client_id, group.subject_object_id))
-        # persps = DBSession.query(DictionaryPerspective).filter(tuple_(DictionaryPerspective.client_id, DictionaryPerspective.object_id).in_(visible_persps))
 
-        # persps = DBSession.query(DictionaryPerspective).join(Group, and_(Group.subject_client_id==DictionaryPerspective.client_id,
-        #                                                                  Group.subject_object_id==DictionaryPerspective.object_id)).join(Group.users).filter(User.id == user.id).all()
-        #visible_dicts = [(p.parent_client_id, p.parent_object_id) for p in persps]
+        # Chunk 11.7 amendment 2026-04-26: route through dispatch (was a
+        # SQL JOIN onto Group × Group.users to filter perspectives the user
+        # has any grant on; under KETO_ENABLED that would return empty for
+        # Keto-only grants).
+        # The original three-OR filter: (1) perspective in target state,
+        # (2) dictionary in target state, (3) user has a grant on the
+        # perspective (via Group.users join). The third branch becomes:
+        # tuple_(persp.client_id, persp.object_id).in_(allowed_set).
+        from sqlalchemy import tuple_ as _tuple_, literal as _literal
+        from lingvodoc import permissions as _perms
+        allowed_persps = set()
+        if user is not None:
+            user_perms = _perms.list_permissions_of_user_dispatch(user.id)
+            for ns_data in user_perms.values():
+                for obj_str in ns_data.keys():
+                    if obj_str == '__all__' or '_' not in obj_str:
+                        continue
+                    cid_str, oid_str = obj_str.split('_', 1)
+                    try:
+                        allowed_persps.add((int(cid_str), int(oid_str)))
+                    except ValueError:
+                        continue
+        if allowed_persps:
+            user_persp_filter = _tuple_(
+                DictionaryPerspective.client_id,
+                DictionaryPerspective.object_id,
+            ).in_(allowed_persps)
+        else:
+            user_persp_filter = _literal(False)
 
         dicts = dicts \
-            .join(DictionaryPerspective).join(Group, and_(Group.subject_client_id == DictionaryPerspective.client_id,
-                                                          Group.subject_object_id == DictionaryPerspective.object_id)).join(Group.users) \
+            .join(DictionaryPerspective) \
             .filter(or_(
                     and_(DictionaryPerspective.state_translation_gist_object_id == state_translation_gist_object_id,
                          DictionaryPerspective.state_translation_gist_client_id == state_translation_gist_client_id),
                     and_(Dictionary.state_translation_gist_object_id == state_translation_gist_object_id,
                          Dictionary.state_translation_gist_client_id == state_translation_gist_client_id),
-                    User.id == user.id
+                    user_persp_filter,
                     ))
     else:
         dicts = dicts.filter(or_(and_(Dictionary.state_translation_gist_object_id == state_translation_gist_object_id,

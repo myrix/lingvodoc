@@ -988,40 +988,44 @@ class DictionaryPerspective(LingvodocObjectType):
 
         # Not an admin, we check if the perspective's dictionary is available for the client, see 'available
         # dictionaries' branch in resolve_dictionaries() in query.py.
-
-        exists_query = (
-
-            DBSession
-
-                .query(
-                    literal(1))
-
-                .filter(
-                    user_to_group_association.c.user_id == user.id,
-                    dbGroup.id == user_to_group_association.c.group_id,
-                    dbBaseGroup.id == dbGroup.base_group_id,
-
-                    or_(
-                        and_(
-                            dbGroup.subject_override,
-                            or_(
-                                dbBaseGroup.dictionary_default,
-                                dbBaseGroup.perspective_default)),
-                        and_(
-                            dbGroup.subject_client_id == self.dbObject.client_id,
-                            dbGroup.subject_object_id == self.dbObject.object_id),
-                        and_(
-                            dbGroup.subject_client_id == self.dbObject.parent_client_id,
-                            dbGroup.subject_object_id == self.dbObject.parent_object_id,
-                            dbBaseGroup.dictionary_default)))
-
-                .exists())
-
-        is_available = (
-
-            DBSession
-                .query(exists_query)
-                .scalar())
+        #
+        # Chunk 11.7 amendment 2026-04-26: route through dispatch (was
+        # hand-rolled SQL on user_to_group_association × dbGroup × dbBaseGroup
+        # with a 3-OR pattern: (a) wildcard on dictionary_default OR
+        # perspective_default basegroup, (b) specific on this perspective,
+        # (c) specific on parent dictionary for dictionary_default basegroup;
+        # under KETO_ENABLED that SQL would return empty for Keto-only grants,
+        # falsely hiding perspectives the user actually has access to).
+        from lingvodoc import permissions as _perms
+        user_perms = _perms.list_permissions_of_user_dispatch(user.id)
+        persp_obj = f"{self.dbObject.client_id}_{self.dbObject.object_id}"
+        dict_obj = f"{self.dbObject.parent_client_id}_{self.dbObject.parent_object_id}"
+        # (b) Any specific grant on this perspective (any namespace, any action).
+        # (c) Any grant on parent dictionary for a (namespace, action) pair in
+        #     DICTIONARY_DEFAULTS. The original SQL filtered by basegroup's
+        #     dictionary_default flag; the static DICTIONARY_DEFAULTS constant
+        #     is the same set extracted post-Chunk-11.5.
+        # (a) Any wildcard grant where the (namespace, action) is in
+        #     DICTIONARY_DEFAULTS or PERSPECTIVE_DEFAULTS.
+        is_available = False
+        # branch (b): any specific perspective-level grant
+        for ns_data in user_perms.values():
+            if persp_obj in ns_data and ns_data[persp_obj]:
+                is_available = True
+                break
+        # branch (c): grant on parent dictionary for a dictionary_default pair
+        if not is_available:
+            for ns, action in _perms.DICTIONARY_DEFAULTS:
+                if action in user_perms.get(ns, {}).get(dict_obj, ()):
+                    is_available = True
+                    break
+        # branch (a): wildcard grant for a (ns, action) in either defaults set
+        if not is_available:
+            wildcard_pairs = set(_perms.DICTIONARY_DEFAULTS) | set(_perms.PERSPECTIVE_DEFAULTS)
+            for ns, action in wildcard_pairs:
+                if action in user_perms.get(ns, {}).get('__all__', ()):
+                    is_available = True
+                    break
 
         self.is_hidden_for_client_flag = not is_available
         return self.is_hidden_for_client_flag

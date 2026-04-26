@@ -1892,14 +1892,51 @@ class Query(graphene.ObjectType):
         if not user:
             return None
         user_id = user.user_id
-        editor_basegroup = DBSession.query(dbBaseGroup).filter(
-            and_(dbBaseGroup.subject == "lexical_entries_and_entities", dbBaseGroup.action == "create")).first()
-        editable_perspectives = DBSession.query(dbPerspective).join(dbGroup, and_(
-            dbPerspective.client_id == dbGroup.subject_client_id,
-            dbPerspective.object_id == dbGroup.subject_object_id)).join(dbGroup.users).filter(
-            and_(dbUser.id == user_id,
-                 dbGroup.base_group_id == editor_basegroup.id,
-                 dbPerspective.marked_for_deletion == False)).all()
+
+        # Chunk 11.7 amendment 2026-04-26: route through dispatch (was 3
+        # parallel SQL queries on dbPerspective × dbGroup × dbBaseGroup ×
+        # dbGroup.users for editor/reader/publisher basegroups; under
+        # KETO_ENABLED those would return empty for Keto-only grants).
+        # Pre-fetch user permissions once, extract per-(namespace, action)
+        # perspective ID sets, then look up dbPerspective rows by ID.
+        from lingvodoc import permissions as _perms
+        user_perms = _perms.list_permissions_of_user_dispatch(user_id)
+
+        def _persp_ids_for(namespace, action):
+            """Specific (cid, oid) tuples where user has (namespace, action).
+            Excludes wildcards — matches original SQL JOIN-on-subject-id
+            behavior which never matched wildcard groups (subject_*_id NULL)."""
+            ids = set()
+            for obj_str, actions in user_perms.get(namespace, {}).items():
+                if obj_str == '__all__' or '_' not in obj_str:
+                    continue
+                if action in actions:
+                    cid_str, oid_str = obj_str.split('_', 1)
+                    try:
+                        ids.add((int(cid_str), int(oid_str)))
+                    except ValueError:
+                        continue
+            return ids
+
+        edit_ids = _persp_ids_for('lexical_entries_and_entities', 'create')
+        view_ids = _persp_ids_for('approve_entities', 'view')
+        publish_ids = _persp_ids_for('approve_entities', 'create')
+
+        def _persps_by_ids(id_set, *, exclude_deleted):
+            """Bulk-load dbPerspective rows for the (cid, oid) tuples."""
+            if not id_set:
+                return []
+            q = (
+                DBSession.query(dbPerspective)
+                .filter(tuple_(
+                    dbPerspective.client_id, dbPerspective.object_id
+                ).in_(id_set)))
+            if exclude_deleted:
+                q = q.filter(dbPerspective.marked_for_deletion == False)
+            return q.all()
+
+        # editable: original query also filtered marked_for_deletion=False
+        editable_perspectives = _persps_by_ids(edit_ids, exclude_deleted=True)
         edit = list()
         for dbperspective in editable_perspectives:
             perspective = Perspective(id=[dbperspective.client_id, dbperspective.object_id])
@@ -1907,13 +1944,8 @@ class Query(graphene.ObjectType):
             perspective.list_name='edit'
             edit.append(perspective)
 
-        reader_basegroup = DBSession.query(dbBaseGroup).filter(
-            and_(dbBaseGroup.subject == "approve_entities", dbBaseGroup.action == "view")).first()
-        readable_perspectives = DBSession.query(dbPerspective).join(dbGroup, and_(
-            dbPerspective.client_id == dbGroup.subject_client_id,
-            dbPerspective.object_id == dbGroup.subject_object_id)).join(dbGroup.users).filter(
-            and_(dbUser.id == user_id, dbGroup.base_group_id == reader_basegroup.id)).all()
-
+        # readable: original did not filter marked_for_deletion (preserved).
+        readable_perspectives = _persps_by_ids(view_ids, exclude_deleted=False)
         view = list()
         for dbperspective in readable_perspectives:
             if [dbperspective.client_id, dbperspective.object_id] not in existing:
@@ -1922,13 +1954,8 @@ class Query(graphene.ObjectType):
                 perspective.list_name='view'
                 view.append(perspective)
 
-        publisher_basegroup = DBSession.query(dbBaseGroup).filter(
-            and_(dbBaseGroup.subject == "approve_entities", dbBaseGroup.action == "create")).first()
-
-        approvable_perspectives = DBSession.query(dbPerspective).join(dbGroup, and_(
-            dbPerspective.client_id == dbGroup.subject_client_id,
-            dbPerspective.object_id == dbGroup.subject_object_id)).join(dbGroup.users).filter(
-            and_(dbUser.id == user_id, dbGroup.base_group_id == publisher_basegroup.id)).all()
+        # approvable: original did not filter marked_for_deletion (preserved).
+        approvable_perspectives = _persps_by_ids(publish_ids, exclude_deleted=False)
         publish = list()
         for dbperspective in approvable_perspectives:
             perspective = Perspective(id=[dbperspective.client_id, dbperspective.object_id])
@@ -3740,10 +3767,19 @@ class Query(graphene.ObjectType):
 
         client_id = info.context.client_id
 
-        group = DBSession.query(dbGroup).filter(dbGroup.subject_override == True).join(dbBaseGroup) \
-            .filter(dbBaseGroup.subject == 'lexical_entries_and_entities', dbBaseGroup.action == 'view') \
-            .join(dbUser, dbGroup.users).join(Client) \
-            .filter(Client.id == client_id).first()
+        # Chunk 11.7 amendment 2026-04-26: routes through dispatch (was
+        # hand-rolled SQL on dbGroup × dbBaseGroup × dbGroup.users for
+        # wildcard-grant check; under KETO_ENABLED that SQL would return
+        # nothing for Keto-only wildcard grants).
+        from lingvodoc import acl as _acl
+        client = DBSession.query(Client).filter_by(id=client_id).first()
+        has_wildcard_view = bool(
+            client and client.user and
+            _acl.check_dispatch_for_user(
+                client.user, 'view', 'lexical_entries_and_entities', None))
+        # Variable name preserved for downstream `if not group:` callsite
+        # below; semantic is same — wildcard view granted? truthy if yes.
+        group = has_wildcard_view
 
         # See get_hidden() in models.py.
 
@@ -3831,53 +3867,46 @@ class Query(graphene.ObjectType):
                 db_published_gist.client_id,
                 db_published_gist.object_id)
 
-            group_query = (
-
-                DBSession
-
-                    .query(dbBaseGroup.action)
-                    .join(dbGroup)
-
-                    .filter(
-                        dbGroup.subject_client_id == dbPerspective.client_id,
-                        dbGroup.subject_object_id == dbPerspective.object_id,
-                        dbGroup.id == user_to_group_association.c.group_id,
-                        user_to_group_association.c.user_id == Client.user_id,
-                        Client.id == client_id,
-                        dbBaseGroup.subject == 'lexical_entries_and_entities'))
-
-            # Do we need both view and create permissions?
+            # Chunk 11.7 amendment 2026-04-26: route through dispatch (was
+            # SQL-correlated subquery on dbGroup × dbBaseGroup ×
+            # user_to_group_association joined to dbPerspective; under
+            # KETO_ENABLED that SQL would return empty for Keto-only grants).
+            # Same Option B pattern as the basic_search refactor in 11.7
+            # Phase B: pre-fetch the user's allowed perspective IDs, build a
+            # tuple_().in_() filter on the result-set cursor.
+            from lingvodoc import permissions as _perms
+            user_perms = (
+                _perms.list_permissions_of_user_dispatch(client.user.id)
+                if client and client.user else {})
+            persp_perms = user_perms.get('lexical_entries_and_entities', {})
+            allowed_view = set()
+            allowed_create = set()
+            for obj_str, actions in persp_perms.items():
+                if obj_str == '__all__' or '_' not in obj_str:
+                    continue
+                cid_str, oid_str = obj_str.split('_', 1)
+                try:
+                    persp_tuple = (int(cid_str), int(oid_str))
+                except ValueError:
+                    continue
+                if 'view' in actions:
+                    allowed_view.add(persp_tuple)
+                if 'create' in actions:
+                    allowed_create.add(persp_tuple)
 
             if can_add_tags:
-
-                group_query = (
-
-                    group_query
-
-                        .filter(or_(
-                            dbBaseGroup.action == 'create',
-                            dbBaseGroup.action == 'view'))
-
-                        .group_by(dbBaseGroup.action)
-                        .subquery())
-
-                group_count_query = (
-
-                    DBSession
-                        .query(func.count(group_query.c.action))
-                        .as_scalar())
-
-                group_condition = (
-                    group_count_query == 2)
-
-            # Only view persmissions.
-
+                # Need both view AND create — intersect.
+                allowed_set = allowed_view & allowed_create
             else:
+                allowed_set = allowed_view
 
-                group_query = (
-                    group_query.filter(dbBaseGroup.action == 'view'))
-
-                group_condition = group_query.exists()
+            if allowed_set:
+                group_condition = tuple_(
+                    dbPerspective.client_id, dbPerspective.object_id
+                ).in_(allowed_set)
+            else:
+                # No allowed perspectives → group_condition is constant False.
+                group_condition = literal(False)
 
             results_cursor = (
 
