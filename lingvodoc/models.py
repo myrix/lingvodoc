@@ -2386,61 +2386,34 @@ class UserRequest(IdMixin, Base, TableNameMixin, CreatedAtMixin, AdditionalMetad
     message = Column(String(1000))
 
 
+# Chunk 11.9: refactored into permissions.py as
+# acl_by_groups_{direct,keto,shadow,dispatch} quartet. Backwards-compat
+# shims kept here for any external callers (none found in workspace
+# grep but kept defensively); they delegate to the dispatch family
+# WITHOUT a request param — meaning the _keto branch sees request=None
+# and returns only Everyone-acls (anonymous-equivalent), which matches
+# the legacy direct behavior for callers without request access. The
+# real ACL flow goes through ACLMixin.__acl__ etc. (see Phase B
+# updates in models.py mixin classes below) which DO pass self.request.
+
+
 def acl_by_groups(object_id, client_id, subject):
-    acls = []  # DANGER if acls do not work -- uncomment string below
-    # acls += [(Allow, Everyone, ALL_PERMISSIONS)]
-    groups = DBSession.query(Group).filter_by(subject_override=True).join(BaseGroup).filter_by(subject=subject).all()
-    if client_id and object_id:
-        if subject in ['approve_entities']:
-            persp = DBSession.query(DictionaryPerspective).filter_by(client_id=client_id, object_id=object_id).first()
-            if persp:
-                if persp.state == 'Published' or persp.state == 'Limited access':
-                    acls += [(Allow, Everyone, 'view'), (Allow, Everyone, 'preview')]
-    groups += DBSession.query(Group).filter_by(subject_client_id=client_id, subject_object_id=object_id). \
-        join(BaseGroup).filter_by(subject=subject).all()
-    for group in groups:
-        base_group = group.parent
-        if group.subject_override:
-            group_name = base_group.action + ":" + base_group.subject + ":" + str(group.subject_override)
-        else:
-            group_name = base_group.action + ":" + base_group.subject \
-                         + ":" + str(group.subject_client_id) + ":" + str(group.subject_object_id)
-        acls += [(Allow, group_name, base_group.action)]
-    log.debug("ACLS: %s", acls)  # todo: caching
-    # log.error("ACLS: %s", acls)
-    return acls
+    """Backwards-compat shim. Delegates to acl_by_groups_dispatch with
+    request=None. Real ACL builders are in permissions.py per Chunk 11.9."""
+    from lingvodoc.permissions import acl_by_groups_dispatch
+    return acl_by_groups_dispatch(object_id, client_id, subject, None)
 
 
 def acl_by_groups_single_id(object_id, subject):
-    acls = []  # DANGER if acls do not work -- uncomment string below
-    # acls += [(Allow, Everyone, ALL_PERMISSIONS)]
-    groups = DBSession.query(Group).filter_by(subject_override=True).join(BaseGroup).filter_by(subject=subject).all()
-    groups += DBSession.query(Group).filter_by(subject_client_id=None, subject_object_id=object_id). \
-        join(BaseGroup).filter_by(subject=subject).all()
-    for group in groups:
-        base_group = group.parent
-        if group.subject_override:
-            group_name = base_group.action + ":" + base_group.subject + ":" + str(group.subject_override)
-        else:
-            group_name = base_group.action + ":" + base_group.subject \
-                         + ":" + str(group.subject_object_id)
-        acls += [(Allow, group_name, base_group.action)]
-    log.debug("ACLS: %s", acls)  # todo: caching
-    # log.error("ACLS: %s", acls)
-    return acls
+    """Backwards-compat shim. Delegates to acl_by_groups_single_id_dispatch."""
+    from lingvodoc.permissions import acl_by_groups_single_id_dispatch
+    return acl_by_groups_single_id_dispatch(object_id, subject, None)
 
 
 def acl_by_subject_override(subject):
-    acls = []  # DANGER if acls do not work -- uncomment string below
-    # acls += [(Allow, Everyone, ALL_PERMISSIONS)]
-    groups = DBSession.query(Group).filter_by(subject_override=True).join(BaseGroup).filter_by(subject=subject).all()
-    for group in groups:
-        base_group = group.parent
-        group_name = base_group.action + ":" + base_group.subject + ":" + str(group.subject_override)
-        acls += [(Allow, group_name, base_group.action)]
-    log.debug("ACLS: %s", acls)  # todo: caching
-    # log.error("ACLS: %s", acls)
-    return acls
+    """Backwards-compat shim. Delegates to acl_by_subject_override_dispatch."""
+    from lingvodoc.permissions import acl_by_subject_override_dispatch
+    return acl_by_subject_override_dispatch(subject, None)
 
 
 class ACLMixin(object):

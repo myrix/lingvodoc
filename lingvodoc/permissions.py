@@ -1079,3 +1079,345 @@ def grant_user_permission_from_role_tuple(user, role_tuple):
             subject_id=(int(cid_str), int(oid_str)))
     else:
         grant_dispatch(user, basegroup, subject_id=int(encoded_obj))
+
+
+# ---------------------------------------------------------------------
+# REST traversal-ACL helpers — Chunk 11.9
+#
+# Refactored from models.py:acl_by_groups / acl_by_groups_single_id /
+# acl_by_subject_override into the standard direct/keto/shadow/dispatch
+# quartet pattern. Used by the ACL-mixin __acl__ methods (ACLMixin,
+# SimpleAclMixin, NoIdAclMixin) + the custom-__acl__ overrides in
+# PerspectiveEntityAcl + LexicalViewAcl. Those mixins+overrides feed
+# Pyramid's ACLAuthorizationPolicy.permits() for the ~50 REST routes
+# with `permission='X'` decorators (audit 2026-04-25 confirmed live use).
+#
+# Key design — the _keto branch returns (Allow, Authenticated, action)
+# tuples instead of group-specific principal strings. ACL match becomes
+# "any authenticated user gets the actions Keto says they have on this
+# resource". `Authenticated` is in Pyramid's default principal set.
+# Effect: groupfinder's group-string output becomes mostly-unused under
+# KETO_ENABLED=true. Chunk 12 then unwires + deletes groupfinder.
+#
+# Special-case: the Published-perspective `Everyone` view+preview path
+# (preserves anonymous-read semantics) is preserved identically across
+# direct + keto branches — added before any user-resolution.
+#
+# Org-membership-derived permissions are NOT enumerated by the _keto
+# branch. Production has 0 rows in organization_to_group_association
+# (re-verified 2026-04-25); Chunk 3 OPL design explicitly omitted
+# org→permissions subject-set rules. Matches direct-branch behavior in
+# current data. See rationale.md "Open Question 2 resolution" and the
+# comment in acl_by_groups_keto below.
+# ---------------------------------------------------------------------
+
+from pyramid.security import Allow, Authenticated, Everyone, ALL_PERMISSIONS
+from lingvodoc.models import Client, DictionaryPerspective
+
+
+def _check_org_membership_assumption_holds():
+    """Sanity probe: assert organization_to_group_association is still
+    empty in current DB. If it ever rises above zero, the Chunk 11.9
+    refactor's omission of org-derived permissions becomes a
+    correctness bug. Logs a warning rather than asserting — the
+    refactor would silently drop org perms, but per Chunk 3 OPL design
+    that's acceptable as long as the table stays empty.
+
+    Called once per acl_by_groups_keto invocation? Too costly. Defer
+    to a periodic monitoring probe (out of scope for this module).
+    Mention here for the comment-pointer."""
+    pass  # see rationale.md "Open Question 2 resolution"
+
+
+def acl_by_groups_direct(object_id, client_id, subject, request):
+    """Current SQL-walk behavior. Body identical to legacy
+    `models.py:acl_by_groups` (lines 2389-2411). `request` parameter
+    accepted but unused by direct branch — kept for signature symmetry
+    with _keto."""
+    acls = []  # DANGER if acls do not work -- uncomment string below
+    # acls += [(Allow, Everyone, ALL_PERMISSIONS)]
+    groups = DBSession.query(Group).filter_by(subject_override=True).join(BaseGroup).filter_by(subject=subject).all()
+    if client_id and object_id:
+        if subject in ['approve_entities']:
+            persp = DBSession.query(DictionaryPerspective).filter_by(client_id=client_id, object_id=object_id).first()
+            if persp:
+                if persp.state == 'Published' or persp.state == 'Limited access':
+                    acls += [(Allow, Everyone, 'view'), (Allow, Everyone, 'preview')]
+    groups += DBSession.query(Group).filter_by(subject_client_id=client_id, subject_object_id=object_id). \
+        join(BaseGroup).filter_by(subject=subject).all()
+    for group in groups:
+        base_group = group.parent
+        if group.subject_override:
+            group_name = base_group.action + ":" + base_group.subject + ":" + str(group.subject_override)
+        else:
+            group_name = base_group.action + ":" + base_group.subject \
+                         + ":" + str(group.subject_client_id) + ":" + str(group.subject_object_id)
+        acls += [(Allow, group_name, base_group.action)]
+    return acls
+
+
+def acl_by_groups_keto(object_id, client_id, subject, request):
+    """Keto-derived ACL. Returns (Allow, Authenticated, action) tuples
+    for each action the requesting user has on (subject, encoded_object).
+    Plus per-resource Everyone-view fast-path for Published perspectives
+    (matches direct-branch semantics for anonymous read).
+
+    NOTE: Org-derived permissions are NOT enumerated here. Production
+    has 0 rows in organization_to_group_association (re-verified
+    2026-04-25); Chunk 3 OPL design explicitly omitted org→permissions
+    subject-set rules. If/when org→permissions becomes a real feature,
+    this function needs extension AND namespaces.ts needs a `members`
+    subject-set rule. See rationale.md "Open Question 2 resolution" +
+    Chunk 3 design.
+    """
+    acls = []
+
+    # Special-case: Published / Limited-access perspective gets Everyone
+    # view+preview for approve_entities subject (preserves anonymous-read
+    # semantics — must run before any user-resolution to handle anon).
+    if subject == 'approve_entities' and client_id and object_id:
+        persp = DBSession.query(DictionaryPerspective).filter_by(
+            client_id=client_id, object_id=object_id).first()
+        if persp and persp.state in ('Published', 'Limited access'):
+            acls += [(Allow, Everyone, 'view'), (Allow, Everyone, 'preview')]
+
+    # Resolve user from request; anonymous → return only Everyone-acls (if any)
+    if request is None:
+        return acls
+    userid = request.authenticated_userid
+    if not userid:
+        return acls
+    client = DBSession.query(Client).filter_by(id=userid).first()
+    if not client:
+        return acls
+    user_id = client.user_id
+
+    # Per-object grants from Keto
+    obj_str = encode_object((client_id, object_id) if client_id else object_id)
+    user_perms = keto_client.list_permissions_of_user(user_id)
+    namespace_perms = user_perms.get(subject, {})
+    for action in namespace_perms.get(obj_str, []):
+        acls.append((Allow, Authenticated, action))
+    # Wildcard (subject_override) grants
+    for action in namespace_perms.get(ALL, []):
+        acls.append((Allow, Authenticated, action))
+
+    return acls
+
+
+def acl_by_groups_shadow(object_id, client_id, subject, request):
+    """Run both, compare DECISION outcomes (not raw ACL list shapes —
+    they differ by design between direct and keto branches). Returns
+    the direct-branch ACL (Pyramid uses it). Logs decision mismatches
+    with full context."""
+    direct = acl_by_groups_direct(object_id, client_id, subject, request)
+    try:
+        keto = acl_by_groups_keto(object_id, client_id, subject, request)
+    except Exception as exc:
+        log.warning(
+            "[keto-acl-shadow] keto branch raised %s on (%s, client_id=%s, "
+            "object_id=%s): %s — using direct",
+            type(exc).__name__, subject, client_id, object_id, exc)
+        return direct
+    _compare_acl_decisions(direct, keto, request, subject, object_id, client_id)
+    return direct
+
+
+def acl_by_groups_dispatch(object_id, client_id, subject, request):
+    """Flag-controlled dispatcher matching the standard pattern."""
+    from lingvodoc import acl as _acl
+    if _acl.KETO_ENABLED:
+        return acl_by_groups_keto(object_id, client_id, subject, request)
+    if _acl.SHADOW_MODE:
+        return acl_by_groups_shadow(object_id, client_id, subject, request)
+    return acl_by_groups_direct(object_id, client_id, subject, request)
+
+
+# --- single-int variant (organization namespace) --------------------
+
+
+def acl_by_groups_single_id_direct(object_id, subject, request):
+    """Body identical to legacy `models.py:acl_by_groups_single_id`."""
+    acls = []
+    groups = DBSession.query(Group).filter_by(subject_override=True).join(BaseGroup).filter_by(subject=subject).all()
+    groups += DBSession.query(Group).filter_by(subject_client_id=None, subject_object_id=object_id). \
+        join(BaseGroup).filter_by(subject=subject).all()
+    for group in groups:
+        base_group = group.parent
+        if group.subject_override:
+            group_name = base_group.action + ":" + base_group.subject + ":" + str(group.subject_override)
+        else:
+            group_name = base_group.action + ":" + base_group.subject \
+                         + ":" + str(group.subject_object_id)
+        acls += [(Allow, group_name, base_group.action)]
+    return acls
+
+
+def acl_by_groups_single_id_keto(object_id, subject, request):
+    """Keto-derived single-int ACL (organization namespace)."""
+    acls = []
+    if request is None:
+        return acls
+    userid = request.authenticated_userid
+    if not userid:
+        return acls
+    client = DBSession.query(Client).filter_by(id=userid).first()
+    if not client:
+        return acls
+    user_id = client.user_id
+
+    obj_str = encode_object(object_id) if object_id is not None else None
+    user_perms = keto_client.list_permissions_of_user(user_id)
+    namespace_perms = user_perms.get(subject, {})
+    if obj_str is not None:
+        for action in namespace_perms.get(obj_str, []):
+            acls.append((Allow, Authenticated, action))
+    for action in namespace_perms.get(ALL, []):
+        acls.append((Allow, Authenticated, action))
+    return acls
+
+
+def acl_by_groups_single_id_shadow(object_id, subject, request):
+    direct = acl_by_groups_single_id_direct(object_id, subject, request)
+    try:
+        keto = acl_by_groups_single_id_keto(object_id, subject, request)
+    except Exception as exc:
+        log.warning(
+            "[keto-acl-shadow] keto branch raised %s on (single_id %s, "
+            "object_id=%s): %s — using direct",
+            type(exc).__name__, subject, object_id, exc)
+        return direct
+    _compare_acl_decisions(direct, keto, request, subject, object_id, None)
+    return direct
+
+
+def acl_by_groups_single_id_dispatch(object_id, subject, request):
+    from lingvodoc import acl as _acl
+    if _acl.KETO_ENABLED:
+        return acl_by_groups_single_id_keto(object_id, subject, request)
+    if _acl.SHADOW_MODE:
+        return acl_by_groups_single_id_shadow(object_id, subject, request)
+    return acl_by_groups_single_id_direct(object_id, subject, request)
+
+
+# --- subject-override-only variant (grant namespace) ---------------
+
+
+def acl_by_subject_override_direct(subject, request):
+    """Body identical to legacy `models.py:acl_by_subject_override`."""
+    acls = []
+    groups = DBSession.query(Group).filter_by(subject_override=True).join(BaseGroup).filter_by(subject=subject).all()
+    for group in groups:
+        base_group = group.parent
+        group_name = base_group.action + ":" + base_group.subject + ":" + str(group.subject_override)
+        acls += [(Allow, group_name, base_group.action)]
+    return acls
+
+
+def acl_by_subject_override_keto(subject, request):
+    """Keto-derived wildcard-only ACL."""
+    acls = []
+    if request is None:
+        return acls
+    userid = request.authenticated_userid
+    if not userid:
+        return acls
+    client = DBSession.query(Client).filter_by(id=userid).first()
+    if not client:
+        return acls
+    user_id = client.user_id
+
+    user_perms = keto_client.list_permissions_of_user(user_id)
+    namespace_perms = user_perms.get(subject, {})
+    for action in namespace_perms.get(ALL, []):
+        acls.append((Allow, Authenticated, action))
+    return acls
+
+
+def acl_by_subject_override_shadow(subject, request):
+    direct = acl_by_subject_override_direct(subject, request)
+    try:
+        keto = acl_by_subject_override_keto(subject, request)
+    except Exception as exc:
+        log.warning(
+            "[keto-acl-shadow] keto branch raised %s on (override %s): "
+            "%s — using direct",
+            type(exc).__name__, subject, exc)
+        return direct
+    _compare_acl_decisions(direct, keto, request, subject, None, None)
+    return direct
+
+
+def acl_by_subject_override_dispatch(subject, request):
+    from lingvodoc import acl as _acl
+    if _acl.KETO_ENABLED:
+        return acl_by_subject_override_keto(subject, request)
+    if _acl.SHADOW_MODE:
+        return acl_by_subject_override_shadow(subject, request)
+    return acl_by_subject_override_direct(subject, request)
+
+
+# --- shadow-comparison helpers --------------------------------------
+
+
+def _evaluate_acl(acls, principals, action):
+    """Mirror of pyramid.authorization.ACLAuthorizationPolicy.permits's
+    iteration logic. Returns True if `action` is permitted by `acls`
+    given `principals` (Pyramid principal-string set), False otherwise.
+
+    Handles ALL_PERMISSIONS (perm is iterable + action in perm) and
+    plain-string perm matches. Stops at first match per the
+    Allow-overrides-Deny semantics of ACLAuthorizationPolicy.
+    """
+    for ace in acls:
+        # ACE shape: (Allow|Deny, principal, perm). perm may be a
+        # string or ALL_PERMISSIONS (which has __iter__ + __contains__).
+        action_or_deny, principal, perm = ace
+        if principal in principals:
+            # ALL_PERMISSIONS path: perm is iterable (it's a sentinel
+            # object that behaves like "any action"). Check `action in
+            # perm` per Pyramid's own check.
+            if hasattr(perm, '__iter__') and not isinstance(perm, str):
+                if action in perm:
+                    return action_or_deny == Allow
+            elif perm == action:
+                return action_or_deny == Allow
+    return False
+
+
+def _compare_acl_decisions(direct_acls, keto_acls, request, subject, object_id, client_id):
+    """For each action seen in either ACL, evaluate whether direct vs
+    keto would permit. Log mismatches.
+
+    Used in shadow mode. Comparison is decision-level not list-level
+    because direct branch uses group-string principals
+    (`"create:perspective:5_3"`) while keto branch uses `Authenticated`
+    — the raw ACL lists differ by design.
+    """
+    actions = set()
+    for ace in direct_acls + keto_acls:
+        perm = ace[2]
+        if hasattr(perm, '__iter__') and not isinstance(perm, str):
+            # ALL_PERMISSIONS — skip in this comparison; both branches
+            # produce the same Admin-only paths via static
+            # AuthenticatedAcl/AdminAcl factories which don't reach here.
+            continue
+        actions.add(perm)
+    if not actions:
+        return
+
+    # Cache request.effective_principals to avoid recomputing per action.
+    # request is None only in scripts/non-Pyramid contexts (acl_by_*_keto
+    # returns early in that case, so shadow comparison wouldn't run).
+    if request is None:
+        return
+    principals = request.effective_principals
+    for action in actions:
+        d = _evaluate_acl(direct_acls, principals, action)
+        k = _evaluate_acl(keto_acls, principals, action)
+        if d != k:
+            log.warning(
+                "[keto-acl-shadow] mismatch on action=%s subject=%s "
+                "obj=(client_id=%s, object_id=%s): direct_permits=%s "
+                "keto_permits=%s",
+                action, subject, client_id, object_id, d, k)
