@@ -508,6 +508,73 @@ def remove_user_from_organization_dispatch(user, organization):
     return remove_user_from_organization_direct(user, organization)
 
 
+# Org membership read — list members of an organization (parallel to
+# add/remove_user_to_organization quartet above). Needed by callers that
+# enumerate org.users directly, which under KETO_ENABLED returns stale
+# SQL state because add_user_to_organization no longer writes SQL.
+# Chunk 11.7 amendment 2026-04-26.
+
+
+def list_organization_members_direct(organization):
+    """SQL-side: return list of dbUser instances who are members of this
+    organization. Walks user_to_organization_association via the ORM
+    backref."""
+    return list(organization.users)
+
+
+def list_organization_members_keto(organization):
+    """Keto-side: return list of dbUser instances with the
+    organization:<id>#members@User:<uid> tuple in Keto."""
+    from lingvodoc.models import User as dbUser, DBSession
+    keto_data = keto_client.list_permissions_on_object(
+        'organization', str(organization.id))
+    member_ids = [uid for uid, relations in keto_data.items()
+                  if 'members' in relations]
+    if not member_ids:
+        return []
+    return DBSession.query(dbUser).filter(dbUser.id.in_(member_ids)).all()
+
+
+def list_organization_members_shadow(organization):
+    """Run both legs, compare member-id sets, log divergence. Returns
+    direct-side answer (consistent with shadow convention)."""
+    direct_users = list_organization_members_direct(organization)
+    try:
+        keto_users = list_organization_members_keto(organization)
+    except Exception as exc:
+        log.warning(
+            "[keto-list-shadow] list_organization_members_keto raised %s: "
+            "org_id=%s — using direct answer (%d members)",
+            type(exc).__name__, organization.id, len(direct_users))
+        return direct_users
+    direct_ids = sorted(u.id for u in direct_users)
+    keto_ids = sorted(u.id for u in keto_users)
+    if direct_ids != keto_ids:
+        log.warning(
+            "[keto-list-shadow] organization-members mismatch on org_id=%s: "
+            "direct=%r keto=%r",
+            organization.id, direct_ids, keto_ids)
+    return direct_users
+
+
+def list_organization_members_dispatch(organization):
+    """Flag-controlled dispatcher for org-membership enumeration."""
+    from lingvodoc import acl
+    if acl.KETO_ENABLED:
+        return list_organization_members_keto(organization)
+    if acl.SHADOW_MODE:
+        return list_organization_members_shadow(organization)
+    return list_organization_members_direct(organization)
+
+
+def is_user_in_organization_dispatch(user, organization):
+    """Convenience: True if user is a member of the organization. Mirrors
+    `user in organization.users` semantics but routes through dispatch.
+    Use this for membership-gate checks (e.g., "if user not in
+    org.users: ..." → "if not is_user_in_organization_dispatch(user, org): ...")."""
+    return any(u.id == user.id for u in list_organization_members_dispatch(organization))
+
+
 # ---------------------------------------------------------------------
 # Backwards-compat aliases — legacy names delegate to dispatch.
 # Callsites use these; they continue to work unchanged. Remove in

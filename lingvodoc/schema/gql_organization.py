@@ -66,14 +66,19 @@ class Organization(LingvodocObjectType):
     @fetch_object('members')
     def resolve_members(self, info):
 
+        # Chunk 11.7 amendment 2026-04-26: routes through
+        # permissions.list_organization_members_dispatch (was direct ORM
+        # enumeration of self.dbObject.users / user_to_organization_association
+        # — fine under SHADOW since add_user_to_organization writes both
+        # SQL and Keto, but under KETO_ENABLED writes go to Keto only,
+        # SQL doesn't get new members, FE shows stale member list, test
+        # test_organization_admins.test_accepted_member_request fails).
+        from lingvodoc import permissions
         member_list = list()
-
-        for dbuser in self.dbObject.users:
-
+        for dbuser in permissions.list_organization_members_dispatch(self.dbObject):
             user = User(id = dbuser.id)
             user.dbObject = dbuser
             member_list.append(user)
-
         return member_list
 
     @fetch_object('admins')
@@ -231,12 +236,16 @@ class UpdateOrganization(graphene.Mutation):
             raise ResponseError(message="This client id is orphaned. Try to logout and then login once more.")
         if not dborganization or dborganization.marked_for_deletion:
             raise ResponseError("No such organization")
+        # Chunk 11.7 amendment 2026-04-26: membership gate routed through
+        # is_user_in_organization_dispatch (was `user not in dborganization.users`
+        # SQL ORM check, stale under KETO_ENABLED).
+        from lingvodoc import permissions as _perms
         add_users = args.get('add_users')
         if add_users:
             for user_id in add_users:
                 user = DBSession.query(dbUser).filter_by(id=user_id).first()
-                # Outer gate preserved: gates whether to re-grant perm-groups.
-                if user not in dborganization.users:
+                # Outer gate: gates whether to re-grant perm-groups.
+                if not _perms.is_user_in_organization_dispatch(user, dborganization):
                     add_user_to_organization(user, dborganization)
                     bases = DBSession.query(dbBaseGroup).filter_by(subject='organization')
                     for base in bases:
@@ -249,8 +258,8 @@ class UpdateOrganization(graphene.Mutation):
                 if user_id == creator.id:
                     raise ResponseError(message="You shouldn't delete yourself")
                 user = DBSession.query(dbUser).filter_by(id=user_id).first()
-                # Outer gate preserved: gates whether to revoke perm-groups.
-                if user in dborganization.users:
+                # Outer gate: gates whether to revoke perm-groups.
+                if _perms.is_user_in_organization_dispatch(user, dborganization):
                     remove_user_from_organization(user, dborganization)
                     bases = DBSession.query(dbBaseGroup).filter_by(subject='organization')
                     for base in bases:
