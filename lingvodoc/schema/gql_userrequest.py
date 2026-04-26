@@ -180,26 +180,14 @@ class AcceptUserRequest(graphene.Mutation):
                     if userrequest.subject['user_id'] not in grant.owners:
                         grant.owners.append(userrequest.subject['user_id'])
                         flag_modified(grant, 'owners')
-                    # Chunk 11.7: read role_tuples (Alembic A populates them
-                    # from legacy Group.id roles list); dispatch each grant
-                    # via grant_user_permission_from_role_tuple. Falls back
-                    # to legacy `roles` for grants whose role_tuples weren't
-                    # populated (defensive — shouldn't happen post-Alembic-A).
+                    # Chunk 11.8 refactor 2026-04-26: legacy `roles` fallback
+                    # removed (Alembic B drops `roles` from existing data).
                     from lingvodoc.permissions import grant_user_permission_from_role_tuple
                     if grant.additional_metadata is not None:
                         role_tuples = grant.additional_metadata.get('role_tuples')
                         if role_tuples:
                             for rt in role_tuples:
                                 grant_user_permission_from_role_tuple(user, rt)
-                        elif grant.additional_metadata.get('roles'):
-                            log.warning(
-                                "[Chunk 11.7] grant_id=%s has roles but no "
-                                "role_tuples; falling back to legacy "
-                                "Group.id lookup. Run alembic upgrade head.",
-                                grant.id)
-                            for role in grant.additional_metadata['roles']:
-                                group = DBSession.query(dbGroup).filter_by(id=role).one()
-                                add_user_to_group(user, group)
 
                 elif userrequest.type == 'add_dict_to_grant':
                     grant = DBSession.query(dbGrant).filter_by(id=userrequest.subject['grant_id']).first()
@@ -231,59 +219,54 @@ class AcceptUserRequest(graphene.Mutation):
                         subject_id_list.append(
                             (persp.client_id, persp.object_id))
 
-                    grant_admins = DBSession.query(dbUser).filter(dbUser.id.in_(grant.owners))
+                    grant_admins = list(DBSession.query(dbUser).filter(dbUser.id.in_(grant.owners)))
                     if grant.additional_metadata is None:
                         grant.additional_metadata = dict()
-                    if grant.additional_metadata.get('roles', None) is None:
-                        grant.additional_metadata['roles'] = list()
-                    # Chunk 11.7: dual-write `role_tuples` alongside legacy
-                    # `roles`. role_tuples is the post-Chunk-12 storage shape;
-                    # `roles` (Group.id list) preserved for rollback safety
-                    # through Chunk 10 → 11.8 bake-in window.
+                    # Chunk 11.8 refactor 2026-04-26: drop `roles` write +
+                    # eliminate Group enumeration. Same shape as the
+                    # views/v2/userrequests.py:add_dict_to_grant refactor.
                     if grant.additional_metadata.get('role_tuples', None) is None:
                         grant.additional_metadata['role_tuples'] = list()
 
-                    # All permissions for the dictionary and its perspectives.
-
-                    perm_groups = (
-
-                        DBSession.query(dbGroup)
-
-                            .filter(
-                                tuple_(dbGroup.subject_client_id, dbGroup.subject_object_id)
-                                    .in_(subject_id_list))
-
-                            .all())
-
-                    # Adding all permissions to the grant and granting all permissions to the grant's
-                    # admins.
-                    #
-                    # Roles list can be quite lengthy, more then 1000 items in one case, and we can have up
-                    # to 32 and more permission groups for a standard dictionary with 2 perspectives, so we
-                    # check role incidence efficiently using a set.
-
-                    role_set = (
-                        set(grant.additional_metadata['roles']))
-                    # Same shape for role_tuples — comparing 3-element lists.
                     role_tuple_set = {
                         tuple(rt)
                         for rt in grant.additional_metadata['role_tuples']}
 
-                    from lingvodoc.permissions import role_tuple_for_group
+                    from lingvodoc.permissions import (
+                        grant_default_permissions, DICTIONARY_DEFAULTS,
+                        PERSPECTIVE_DEFAULTS,
+                    )
+                    from lingvodoc.keto_client import encode_object as _enc
 
-                    for group in perm_groups:
-
-                        if group.id not in role_set:
-                            grant.additional_metadata['roles'].append(group.id)
-                        rt = role_tuple_for_group(group)
-                        if rt is not None and tuple(rt) not in role_tuple_set:
+                    def _add_rt(rt):
+                        if rt is None:
+                            return
+                        if tuple(rt) not in role_tuple_set:
                             grant.additional_metadata['role_tuples'].append(rt)
                             role_tuple_set.add(tuple(rt))
 
-                        for admin in grant_admins:
-                            # admin.groups.append(group) = Group.users.append(admin) via backref.
-                            # add_user_to_group idempotent; guard dropped.
-                            add_user_to_group(admin, group)
+                    # Dict-level grants.
+                    if grant_admins:
+                        grant_default_permissions(
+                            users=grant_admins,
+                            subject_id=(cur_dict.client_id, cur_dict.object_id),
+                            defaults=DICTIONARY_DEFAULTS,
+                        )
+                        enc_dict = _enc((cur_dict.client_id, cur_dict.object_id))
+                        for ns, act in DICTIONARY_DEFAULTS:
+                            _add_rt([ns, act, enc_dict])
+
+                    # Per-persp grants. subject_id_list[0] is the dict; persps from index 1.
+                    for persp_tuple in subject_id_list[1:]:
+                        if grant_admins:
+                            grant_default_permissions(
+                                users=grant_admins,
+                                subject_id=persp_tuple,
+                                defaults=PERSPECTIVE_DEFAULTS,
+                            )
+                            enc_persp = _enc(persp_tuple)
+                            for ns, act in PERSPECTIVE_DEFAULTS:
+                                _add_rt([ns, act, enc_persp])
 
                     flag_modified(grant, 'additional_metadata')
 

@@ -943,6 +943,60 @@ BASEGROUP_NAMES = {
     ('translation_string', 'create'): 'Can create translation strings',
 }
 
+# Inverse map: BaseGroup.name → (subject, action). Used by Chunk 11.8
+# refactor of REST role-mgmt POST handlers + AddUserToBasegroup
+# mutation; they receive the human-readable role_name from FE/test
+# clients and need to resolve it to (namespace, action) for dispatch.
+BASEGROUP_NAMES_REVERSE = {v: k for k, v in BASEGROUP_NAMES.items()}
+
+# Org-membership creation: when add_user_to_organization runs, the user
+# also gets the per-basegroup default permissions for the 3
+# organization-namespace basegroups (approve/create/edit). This list is
+# the basis for grant_default_permissions(...) in
+# views/v2/organization.py (Chunk 11.8 refactor of the per-basegroup
+# Group iteration). 'members' is NOT in this list — org membership is
+# SQL-only post-revert (rationale.md "Org-membership: revert to SQL");
+# the SQL-side org.users.append is what `add_user_to_organization`
+# does directly.
+ORGANIZATION_MEMBERSHIP_DEFAULTS = (
+    ('organization', 'approve'),
+    ('organization', 'create'),
+    ('organization', 'edit'),
+)
+
+
+def revoke_default_permissions(users, subject_id, defaults, subject_override=False):
+    """Mirror of grant_default_permissions for the revoke side. Iterates
+    each user × each (namespace, action) pair, calling revoke_dispatch.
+
+    Used by views/v2/organization.py (Chunk 11.8 refactor) when
+    removing a user from an org — the membership-write goes through
+    remove_user_from_organization, but the per-basegroup permissions
+    must be revoked separately.
+    """
+    basegroups_by_pair = {}
+    for namespace, action in defaults:
+        bg = (
+            DBSession.query(BaseGroup)
+            .filter_by(subject=namespace, action=action)
+            .first()
+        )
+        if bg is None:
+            log.warning(
+                "[permissions] revoke_default_permissions: no BaseGroup for "
+                "(%s, %s); skipping for subject_id=%r",
+                namespace, action, subject_id)
+            continue
+        basegroups_by_pair[(namespace, action)] = bg
+
+    for user in users:
+        for (namespace, action), bg in basegroups_by_pair.items():
+            revoke_dispatch(
+                user, bg,
+                subject_id=subject_id,
+                subject_override=subject_override,
+            )
+
 
 def grant_user_permission_wildcard(user_id, subject, action):
     """Grant `user_id` the wildcard permission for (subject, action).
@@ -960,6 +1014,53 @@ def grant_user_permission_wildcard(user_id, subject, action):
         .one()
     )
     grant_dispatch(user, basegroup, subject_override=True)
+
+
+# Chunk 11.8 — by-(subject, action)-pair grant/revoke helpers. Callers
+# that have a (namespace, action) pair (rather than a BaseGroup instance)
+# use these instead of looking up the BaseGroup themselves. Today the
+# BaseGroup lookup happens INSIDE these helpers; Chunk 12 will simplify
+# them to call _keto directly with (subject, action) since the BaseGroup
+# table is gone.
+
+def grant_user_permission_by_pair(user, namespace, action, subject_id=None,
+                                  subject_override=False, dedup=False):
+    """Grant (user, namespace, action) on subject_id (or wildcard).
+    Looks up BaseGroup internally; callers don't need to.
+    """
+    bg = (
+        DBSession.query(BaseGroup)
+        .filter_by(subject=namespace, action=action)
+        .first()
+    )
+    if bg is None:
+        log.warning(
+            "[permissions] grant_user_permission_by_pair: no BaseGroup for "
+            "(%s, %s); skipping for user_id=%s subject_id=%r",
+            namespace, action, user.id, subject_id)
+        return
+    return grant_dispatch(user, bg, subject_id=subject_id,
+                          subject_override=subject_override, dedup=dedup)
+
+
+def revoke_user_permission_by_pair(user, namespace, action, subject_id=None,
+                                   subject_override=False):
+    """Revoke (user, namespace, action) on subject_id (or wildcard).
+    Looks up BaseGroup internally; callers don't need to.
+    """
+    bg = (
+        DBSession.query(BaseGroup)
+        .filter_by(subject=namespace, action=action)
+        .first()
+    )
+    if bg is None:
+        log.warning(
+            "[permissions] revoke_user_permission_by_pair: no BaseGroup for "
+            "(%s, %s); skipping for user_id=%s subject_id=%r",
+            namespace, action, user.id, subject_id)
+        return
+    return revoke_dispatch(user, bg, subject_id=subject_id,
+                           subject_override=subject_override)
 
 
 # ---------------------------------------------------------------------

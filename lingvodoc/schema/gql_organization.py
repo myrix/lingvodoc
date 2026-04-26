@@ -231,32 +231,37 @@ class UpdateOrganization(graphene.Mutation):
             raise ResponseError(message="This client id is orphaned. Try to logout and then login once more.")
         if not dborganization or dborganization.marked_for_deletion:
             raise ResponseError("No such organization")
+        # Chunk 11.8 refactor 2026-04-26: BaseGroup enumeration +
+        # per-Group dispatch replaced with grant_default_permissions /
+        # revoke_default_permissions over ORGANIZATION_MEMBERSHIP_DEFAULTS.
+        from lingvodoc.permissions import (
+            grant_default_permissions, revoke_default_permissions,
+            ORGANIZATION_MEMBERSHIP_DEFAULTS,
+        )
         add_users = args.get('add_users')
         if add_users:
             for user_id in add_users:
                 user = DBSession.query(dbUser).filter_by(id=user_id).first()
-                # Outer gate preserved: gates whether to re-grant perm-groups.
                 if user not in dborganization.users:
                     add_user_to_organization(user, dborganization)
-                    bases = DBSession.query(dbBaseGroup).filter_by(subject='organization')
-                    for base in bases:
-                        group = DBSession.query(dbGroup).filter_by(base_group_id=base.id,
-                                                                 subject_object_id=dborganization.id).first()
-                        add_user_to_group(user, group)
+                    grant_default_permissions(
+                        users=[user],
+                        subject_id=dborganization.id,
+                        defaults=ORGANIZATION_MEMBERSHIP_DEFAULTS,
+                    )
         delete_users = args.get('delete_users')
         if delete_users:
             for user_id in delete_users:
                 if user_id == creator.id:
                     raise ResponseError(message="You shouldn't delete yourself")
                 user = DBSession.query(dbUser).filter_by(id=user_id).first()
-                # Outer gate preserved: gates whether to revoke perm-groups.
                 if user in dborganization.users:
                     remove_user_from_organization(user, dborganization)
-                    bases = DBSession.query(dbBaseGroup).filter_by(subject='organization')
-                    for base in bases:
-                        # revoke_user_permission idempotent.
-                        revoke_user_permission(
-                            user, base, subject_id=dborganization.id)
+                    revoke_default_permissions(
+                        users=[user],
+                        subject_id=dborganization.id,
+                        defaults=ORGANIZATION_MEMBERSHIP_DEFAULTS,
+                    )
         name = args.get('name')
         if name:
             dborganization.name = name

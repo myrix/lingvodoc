@@ -151,30 +151,15 @@ def accept_userrequest(request):
                 if userrequest.subject['user_id'] not in grant.owners:
                     grant.owners.append(userrequest.subject['user_id'])
                     flag_modified(grant, 'owners')
-                # Chunk 11.7: read role_tuples (Alembic A populates them
-                # from legacy Group.id roles list); dispatch each grant via
-                # grant_user_permission_from_role_tuple. Falls back to
-                # legacy `roles` for grants whose role_tuples weren't
-                # populated (shouldn't happen post-Alembic-A, but defensive
-                # during migration window).
+                # Chunk 11.8 refactor 2026-04-26: legacy `roles` fallback
+                # removed (Alembic B drops `roles` from existing data).
+                # role_tuples is now the canonical storage shape.
                 from lingvodoc.permissions import grant_user_permission_from_role_tuple
                 if grant.additional_metadata is not None:
                     role_tuples = grant.additional_metadata.get('role_tuples')
                     if role_tuples:
                         for rt in role_tuples:
                             grant_user_permission_from_role_tuple(user, rt)
-                    elif grant.additional_metadata.get('roles'):
-                        # Legacy fallback (Alembic A not yet applied for
-                        # this grant — defensive). Logs to surface the
-                        # migration gap.
-                        log.warning(
-                            "[Chunk 11.7] grant_id=%s has roles but no "
-                            "role_tuples; falling back to legacy Group.id "
-                            "lookup. Run alembic upgrade head to migrate.",
-                            grant.id)
-                        for role in grant.additional_metadata['roles']:
-                            group = DBSession.query(Group).filter_by(id=role).one()
-                            add_user_to_group(user, group)
             elif userrequest.type == 'add_dict_to_grant':
                 grant = DBSession.query(Grant).filter_by(id=userrequest.subject['grant_id']).first()
                 if grant.additional_metadata is None:
@@ -201,77 +186,76 @@ def accept_userrequest(request):
                 #         Group.subject_object_id == dict_ids['object_id'],
                 #         BaseGroup.subject == 'dictionary_role',
                 #         BaseGroup.action == 'delete').all()
-                state_group = DBSession.query(Group).join(BaseGroup).filter(
-                    Group.subject_client_id == dict_ids['client_id'],
-                    Group.subject_object_id == dict_ids['object_id'],
-                    BaseGroup.subject == 'dictionary_status',
-                    BaseGroup.action == 'edit'
-                ).first()
-                approve_groups = list()
+                # Chunk 11.8 refactor 2026-04-26: dropped state_group +
+                # approve_groups lookups. They were looked up but never used
+                # — the only consumer code (state_group.users.append +
+                # for group in approve_groups loop) was commented out at
+                # ~lines 276-278. Lookups would have crashed at Chunk 12
+                # alembic-drop. Removed entirely; if state-edit /
+                # approve-entities perms ever need to be granted to admins
+                # via this flow, refactor to grant_default_permissions
+                # over the relevant (namespace, action) pairs.
                 cur_dict = DBSession.query(Dictionary).filter_by(client_id=dict_ids['client_id'], object_id=dict_ids['object_id']).first()
                 persp_ids = list()
                 for persp in cur_dict.dictionaryperspective:
                     persp_ids.append((persp.client_id, persp.object_id))
-                    approve_group = DBSession.query(Group).join(BaseGroup).filter(
-                        Group.subject_client_id == persp.client_id,
-                        Group.subject_object_id == persp.object_id,
-                        BaseGroup.subject == 'perspective_status',
-                        BaseGroup.action == 'edit'
-                    ).first()
-                    if approve_group:
-                        approve_groups.append(approve_group)
-                    approve_group = DBSession.query(Group).join(BaseGroup).filter(
-                        Group.subject_client_id == persp.client_id,
-                        Group.subject_object_id == persp.object_id,
-                        BaseGroup.subject == 'approve_entities',
-                        BaseGroup.action == 'create'
-                    ).first()
-                    if approve_group:
-                        approve_groups.append(approve_group)
-                    approve_group = DBSession.query(Group).join(BaseGroup).filter(
-                        Group.subject_client_id == persp.client_id,
-                        Group.subject_object_id == persp.object_id,
-                        BaseGroup.subject == 'approve_entities',
-                        BaseGroup.action == 'delete'
-                    ).first()
-                    if approve_group:
-                        approve_groups.append(approve_group)
 
-                grant_admins = DBSession.query(User).filter(User.id.in_(grant.owners))
+                grant_admins = list(DBSession.query(User).filter(User.id.in_(grant.owners)))
                 if grant.additional_metadata is None:
                     grant.additional_metadata = dict()
-                if grant.additional_metadata.get('roles', None) is None:
-                    grant.additional_metadata['roles'] = list()
-                # Chunk 11.7: dual-write `role_tuples` alongside legacy
-                # `roles`. role_tuples is the post-Chunk-12 storage shape;
-                # `roles` (Group.id list) is preserved through the
-                # Chunk 10 → 11.8 bake-in window for rollback safety.
-                # Chunk 11.8 Alembic B drops `roles` once cutover stable.
+                # Chunk 11.8 refactor 2026-04-26: drop `roles` write +
+                # eliminate Group enumeration. Replace `for group in
+                # DBSession.query(Group).filter_by(subject=cur_dict).all():
+                # add_user_to_group(admin, group)` with
+                # grant_default_permissions over DICTIONARY_DEFAULTS for
+                # the dict + PERSPECTIVE_DEFAULTS for each persp. Same
+                # functional intent ("give admin the standard role set
+                # for this resource"); semantics may differ slightly if
+                # non-default basegroups had Groups for the dict (rare),
+                # but production code paths only ever add default-tagged
+                # roles via the standard role-mgmt UI.
+                # role_tuples writes are derived from grant_default_permissions'
+                # internal grant_dispatch chain (which writes to Keto
+                # under KETO_ENABLED — the canonical post-cutover store);
+                # we record the (ns, action, encoded_obj) triples from
+                # the defaults lists explicitly so the grant_permission
+                # accept handler can replay them.
                 if grant.additional_metadata.get('role_tuples', None) is None:
                     grant.additional_metadata['role_tuples'] = list()
-                from lingvodoc.permissions import role_tuple_for_group
-                # Inline helper to dedupe a role_tuple by triple (avoids
-                # comparing dicts; role_tuples are 3-element lists).
+                from lingvodoc.permissions import (
+                    grant_default_permissions, DICTIONARY_DEFAULTS,
+                    PERSPECTIVE_DEFAULTS,
+                )
+                from lingvodoc.keto_client import encode_object as _enc
+
                 def _add_rt(rt):
                     if rt is None:
                         return
                     if rt not in grant.additional_metadata['role_tuples']:
                         grant.additional_metadata['role_tuples'].append(rt)
-                for admin in grant_admins:
-                    perm_groups = DBSession.query(Group).filter_by(subject_client_id=cur_dict.client_id, subject_object_id=cur_dict.object_id).all()
-                    for group in perm_groups:
-                        if group.id not in grant.additional_metadata['roles']:
-                            grant.additional_metadata['roles'].append(group.id)
-                        _add_rt(role_tuple_for_group(group))
-                        # admin.groups.append(group) is Group.users.append(admin) via backref.
-                        # add_user_to_group idempotent; guard dropped.
-                        add_user_to_group(admin, group)
-                    perm_groups = DBSession.query(Group).filter(tuple_(Group.subject_client_id, Group.subject_object_id).in_(persp_ids)).all()
-                    for group in perm_groups:
-                        if group.id not in grant.additional_metadata['roles']:
-                            grant.additional_metadata['roles'].append(group.id)
-                        _add_rt(role_tuple_for_group(group))
-                        add_user_to_group(admin, group)
+
+                # Dict-level: grant admins DICTIONARY_DEFAULTS on cur_dict.
+                if grant_admins:
+                    grant_default_permissions(
+                        users=grant_admins,
+                        subject_id=(cur_dict.client_id, cur_dict.object_id),
+                        defaults=DICTIONARY_DEFAULTS,
+                    )
+                    enc_dict = _enc((cur_dict.client_id, cur_dict.object_id))
+                    for ns, act in DICTIONARY_DEFAULTS:
+                        _add_rt([ns, act, enc_dict])
+
+                # Per-persp: grant admins PERSPECTIVE_DEFAULTS on each.
+                for persp_tuple in persp_ids:
+                    if grant_admins:
+                        grant_default_permissions(
+                            users=grant_admins,
+                            subject_id=persp_tuple,
+                            defaults=PERSPECTIVE_DEFAULTS,
+                        )
+                        enc_persp = _enc(persp_tuple)
+                        for ns, act in PERSPECTIVE_DEFAULTS:
+                            _add_rt([ns, act, enc_persp])
                 flag_modified(grant, 'additional_metadata')
                     # state_group.users.append(admin) # or only for some permissions?
                     # for group in approve_groups:
@@ -437,25 +421,41 @@ def add_dictionary_to_grant_admin(request):
                 if dict_ids not in grant.additional_metadata['participant']:
                     grant.additional_metadata['participant'].append(dict_ids)
 
-                grant_admins = DBSession.query(User).filter(User.id.in_(grant.owners))
+                grant_admins = list(DBSession.query(User).filter(User.id.in_(grant.owners)))
                 if grant.additional_metadata is None:
                     grant.additional_metadata = dict()
-                if grant.additional_metadata.get('roles', None) is None:
-                    grant.additional_metadata['roles'] = list()
+                # Chunk 11.8 refactor 2026-04-26: drop `roles` write +
+                # eliminate Group enumeration. Same shape as the
+                # add_dict_to_grant accept handler refactor above.
+                if grant.additional_metadata.get('role_tuples', None) is None:
+                    grant.additional_metadata['role_tuples'] = list()
 
                 cur_dict = DBSession.query(Dictionary).filter_by(client_id=dict_ids['client_id'], object_id=dict_ids['object_id']).first()
-                persp_ids = list()
-                for admin in grant_admins:
-                    perm_groups = DBSession.query(Group).filter_by(subject_client_id=cur_dict.client_id, subject_object_id=cur_dict.object_id).all()
-                    for group in perm_groups:
-                        if group.id not in grant.additional_metadata['roles']:
-                            grant.additional_metadata['roles'].append(group.id)
-                        add_user_to_group(admin, group)
-                    perm_groups = DBSession.query(Group).filter(tuple_(Group.subject_client_id, Group.subject_object_id).in_(persp_ids)).all()
-                    for group in perm_groups:
-                        if group.id not in grant.additional_metadata['roles']:
-                            grant.additional_metadata['roles'].append(group.id)
-                        add_user_to_group(admin, group)
+                role_tuple_set = {
+                    tuple(rt) for rt in grant.additional_metadata['role_tuples']}
+
+                from lingvodoc.permissions import (
+                    grant_default_permissions, DICTIONARY_DEFAULTS,
+                )
+                from lingvodoc.keto_client import encode_object as _enc
+
+                if grant_admins:
+                    grant_default_permissions(
+                        users=grant_admins,
+                        subject_id=(cur_dict.client_id, cur_dict.object_id),
+                        defaults=DICTIONARY_DEFAULTS,
+                    )
+                    enc_dict = _enc((cur_dict.client_id, cur_dict.object_id))
+                    for ns, act in DICTIONARY_DEFAULTS:
+                        rt = [ns, act, enc_dict]
+                        if tuple(rt) not in role_tuple_set:
+                            grant.additional_metadata['role_tuples'].append(rt)
+                            role_tuple_set.add(tuple(rt))
+
+                # Note: legacy code also queried perm_groups for an empty
+                # persp_ids list — effective no-op. Per-perspective grants
+                # are added via the `add_dict_to_grant` accept handler
+                # path, not this REST endpoint.
                 flag_modified(grant, 'additional_metadata')
         request.response.status = HTTPOk.code
         return {}

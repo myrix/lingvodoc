@@ -118,22 +118,36 @@ class AddUserToBasegroup(graphene.Mutation):
             raise ResponseError(message="Permission Denied")
 
         db_user = DBSession.query(dbUser).filter(dbUser.id == user_id).first()
-        db_basegroup = DBSession.query(dbBaseGroup).filter(dbBaseGroup.name == basegroup_name).first()
-        if not db_basegroup:
+
+        # Chunk 11.8 refactor 2026-04-26: BASEGROUP_NAMES_REVERSE constant
+        # lookup replaces dbBaseGroup.filter(name=...).first() — the only
+        # callsite-visible attributes used downstream were .subject and
+        # .action (both in BASEGROUP_NAMES_REVERSE), plus .name in the
+        # response object (constructed below from the static map). No
+        # need to flow a BaseGroup ORM instance.
+        from lingvodoc.permissions import (
+            BASEGROUP_NAMES_REVERSE, grant_user_permission_by_pair)
+        pair = BASEGROUP_NAMES_REVERSE.get(basegroup_name)
+        if pair is None:
             raise ResponseError(message="Basegroup with such name doesn`t exists")
+        namespace, action = pair
 
         # Chunk 8 thin-wrapper refactor: grant the wildcard group
-        # (subject_override=True) for this basegroup. Previous body created/
-        # found a Group with only `base_group_id` set (no subject_client/object
-        # or override) — effectively broken data that matched the first-any-group
-        # for the basegroup. New body uses grant_user_permission with
-        # subject_override=True, matching the documented intent of
-        # "AddUserToBasegroup = grant the admin-wildcard for this basegroup"
-        # per plan.md Chunk 8. Confidence B: semantic likely differed from
-        # legacy (since legacy found whatever Group first-matched regardless
-        # of subject shape), but new behavior matches the design intent.
-        grant_user_permission(db_user, db_basegroup, subject_override=True)
+        # (subject_override=True) for this basegroup. Chunk 11.8 routes
+        # via grant_user_permission_by_pair instead of via a BaseGroup
+        # instance lookup.
+        grant_user_permission_by_pair(
+            db_user, namespace, action, subject_override=True)
 
+        # Construct response objects without flowing a BaseGroup ORM instance.
+        # The GraphQL BaseGroup type wraps a dbBaseGroup instance; here we
+        # do a focused lookup by (subject, action) just to satisfy the
+        # response shape. This SQL access becomes a no-op in Chunk 12 when
+        # the BaseGroup table + this GraphQL type are deleted.
+        db_basegroup = (
+            DBSession.query(dbBaseGroup)
+            .filter_by(subject=namespace, action=action)
+            .first())
         gql_basegroup = BaseGroup()
         gql_basegroup.dbObject = db_basegroup
 

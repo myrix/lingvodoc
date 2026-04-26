@@ -145,25 +145,21 @@ def merge_dictionaries(request):  # TODO: test
                 raise KeyError("Both dictionaries should have same language.")
             new_dicts += [diction]
         dictionaries = new_dicts
-        base = DBSession.query(BaseGroup).filter_by(subject='merge', action='create').first()
-        override = DBSession.query(Group).filter_by(base_group_id=base.id, subject_override = True).first()
+        # Chunk 11.8 refactor 2026-04-26: hand-rolled multi-Group permission
+        # check (BaseGroup lookup + wildcard Group lookup + per-dict Group
+        # lookups + user-in-group.users walks) replaced with
+        # check_dispatch_for_user per subject. Dispatch's batch_check
+        # collapses specific + wildcard, so the explicit override-Group
+        # check is no longer needed.
+        from lingvodoc.acl import check_dispatch_for_user
         if not user.is_active:
             raise KeyError("Not enough permission to do that")
-        if user not in override.users:
-            grps = []
-            for dict in dictionaries:
-                gr = DBSession.query(Group).filter_by(base_group_id=base.id,
-                                                      subject_client_id=dict.client_id,
-                                                      subject_object_id=dict.object_id).first()
-                grps += [gr]
-            if client_id and object_id:
-                gr = DBSession.query(Group).filter_by(base_group_id=base.id,
-                                                      subject_client_id=client_id,
-                                                      subject_object_id=object_id).first()
-                grps += [gr]
-            for gr in grps:
-                if user not in gr.users:
-                    raise KeyError("Not enough permission to do that")
+        merge_subjects = [(d.client_id, d.object_id) for d in dictionaries]
+        if client_id and object_id:
+            merge_subjects.append((client_id, object_id))
+        for subj in merge_subjects:
+            if not check_dispatch_for_user(user, 'create', 'merge', subj):
+                raise KeyError("Not enough permission to do that")
         if not client_id or not object_id:
             subreq = Request.blank('/dictionary')
             subreq.method = 'POST'

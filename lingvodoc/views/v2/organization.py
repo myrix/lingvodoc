@@ -171,35 +171,41 @@ def edit_organization(request):  # TODO: test
         if organization:
             if not organization.marked_for_deletion:
                 req = request.json_body
+                # Chunk 11.8 refactor 2026-04-26: BaseGroup enumeration +
+                # per-Group dispatch replaced with grant_default_permissions /
+                # revoke_default_permissions over ORGANIZATION_MEMBERSHIP_DEFAULTS
+                # (the 3 organization-namespace basegroup pairs:
+                # approve/create/edit). Membership write
+                # (add/remove_user_to_organization) routes to SQL only post
+                # 2026-04-26 org-membership-revert decision.
+                from lingvodoc.permissions import (
+                    grant_default_permissions, revoke_default_permissions,
+                    ORGANIZATION_MEMBERSHIP_DEFAULTS,
+                )
                 if 'add_users' in req:
                     for user_id in req['add_users']:
                         user = DBSession.query(User).filter_by(id=user_id).first()
-                        # Preserve the gated-add shape: only add user to the
-                        # organization's per-basegroup Groups if they weren't
-                        # already in the org. Prevents re-granting perms to a
-                        # user who already had them via the org.
+                        # Preserve the gated-add shape: only re-grant perms if
+                        # not already a member.
                         if user not in organization.users:
                             add_user_to_organization(user, organization)
-                            bases = DBSession.query(BaseGroup).filter_by(subject='organization')
-                            for base in bases:
-                                group = DBSession.query(Group).filter_by(base_group_id=base.id,
-                                                                         subject_object_id=organization.id).first()
-                                add_user_to_group(user, group)
+                            grant_default_permissions(
+                                users=[user],
+                                subject_id=organization.id,
+                                defaults=ORGANIZATION_MEMBERSHIP_DEFAULTS,
+                            )
                 if 'delete_users' in req:
                     for user_id in req['delete_users']:
                         if user_id == creator.id:
                             raise CommonException("You shouldn't delete yourself")
                         user = DBSession.query(User).filter_by(id=user_id).first()
-                        # Preserve gated-remove: only remove from the per-basegroup
-                        # Groups if user is currently in the org.
                         if user in organization.users:
                             remove_user_from_organization(user, organization)
-                            bases = DBSession.query(BaseGroup).filter_by(subject='organization')
-                            for base in bases:
-                                # revoke_user_permission is idempotent; drops
-                                # the explicit `if user in group.users` guard.
-                                revoke_user_permission(
-                                    user, base, subject_id=organization.id)
+                            revoke_default_permissions(
+                                users=[user],
+                                subject_id=organization.id,
+                                defaults=ORGANIZATION_MEMBERSHIP_DEFAULTS,
+                            )
                 if 'name' in req:
                     organization.name = req['name']
                 if 'about' in req:

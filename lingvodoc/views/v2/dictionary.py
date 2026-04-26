@@ -799,8 +799,12 @@ def view_dictionary_roles(request):  # tested & in docs
 
 @view_config(route_name='dictionary_roles', renderer='json', request_method='POST', permission='create')
 def edit_dictionary_roles(request):  # tested & in docs
-    DBSession.execute("LOCK TABLE user_to_group_association IN EXCLUSIVE MODE;")
-    DBSession.execute("LOCK TABLE organization_to_group_association IN EXCLUSIVE MODE;")
+    # Chunk 11.8 refactor 2026-04-26: dropped LOCK TABLE statements on
+    # user_to_group_association + organization_to_group_association.
+    # The handler no longer touches those tables directly post-refactor
+    # (writes go via grant_user_permission_by_pair which routes to
+    # dispatch → Keto under KETO_ENABLED). Keeping the LOCK statements
+    # would crash at Chunk 12 alembic-drop.
     response = dict()
     client_id = request.matchdict.get('client_id')
     object_id = request.matchdict.get('object_id')
@@ -867,41 +871,43 @@ def edit_dictionary_roles(request):  # tested & in docs
     dictionary = DBSession.query(Dictionary).filter_by(client_id=client_id, object_id=object_id).first()
     if dictionary:
         if not dictionary.marked_for_deletion:
+            # Chunk 11.8 refactor 2026-04-26: BaseGroup-by-name lookup
+            # replaced with BASEGROUP_NAMES_REVERSE constant lookup;
+            # Group lookup + add_user_to_group(user, group) replaced with
+            # grant_user_permission_by_pair (which dispatch-routes
+            # internally without requiring callers to flow Group/BaseGroup
+            # ORM instances). Org-derived perms branch (`group.organizations
+            # .append/remove`) neutralized to no-op + warning — feature is
+            # vacuous in production (organization_to_group_association = 0
+            # rows per Open Q2) and not mirrored to Keto.
+            from lingvodoc.permissions import (
+                BASEGROUP_NAMES_REVERSE, DICTIONARY_DEFAULTS,
+                grant_user_permission_by_pair,
+            )
+            from lingvodoc import acl as _acl
+
+            client = DBSession.query(Client).filter_by(id=request.authenticated_userid).first()
+            userlogged = DBSession.query(User).filter_by(id=client.user_id).first()
+
             if roles_users:
                 for role_name in roles_users:
-                    base = DBSession.query(BaseGroup).filter_by(name=role_name,
-                                                                dictionary_default=True).first()
-                    if not base:
+                    pair = BASEGROUP_NAMES_REVERSE.get(role_name)
+                    if pair is None or pair not in DICTIONARY_DEFAULTS:
                         request.response.status = HTTPNotFound.code
                         return {'error': str("No such role in the system")}
+                    namespace, action = pair
 
-                    group = DBSession.query(Group).filter_by(base_group_id=base.id,
-                                                             subject_object_id=object_id,
-                                                             subject_client_id=client_id).first()
-
-                    client = DBSession.query(Client).filter_by(id=request.authenticated_userid).first()
-
-                    userlogged = DBSession.query(User).filter_by(id=client.user_id).first()
-
-                    # Chunk 11.7 amendment 2026-04-26: route through dispatch (was
-                    # 3-branch hand-rolled SQL: `userlogged in group.users` (specific),
-                    # `userlogged.organizations × group.organizations` (org-derived,
-                    # vacuous in production per Open Q2), `userlogged in
-                    # override_group.users` (wildcard); under KETO_ENABLED all 3
-                    # would return stale SQL and falsely deny role-mgmt). Dispatch
-                    # collapses specific + wildcard via batch_check; org-derived
-                    # path dropped (would need separate refactor if/when revived).
-                    from lingvodoc import acl as _acl
                     permitted = bool(userlogged.is_active and _acl.check_dispatch_for_user(
-                        userlogged, base.action, base.subject, (client_id, object_id)))
+                        userlogged, action, namespace, (client_id, object_id)))
 
                     if permitted:
                         users = roles_users[role_name]
                         for userid in users:
                             user = DBSession.query(User).filter_by(id=userid).first()
                             if user:
-                                # add_user_to_group idempotent; guard dropped.
-                                add_user_to_group(user, group)
+                                grant_user_permission_by_pair(
+                                    user, namespace, action,
+                                    subject_id=(client_id, object_id))
                     else:
                         if roles_users[role_name]:
                             request.response.status = HTTPForbidden.code
@@ -909,39 +915,23 @@ def edit_dictionary_roles(request):  # tested & in docs
 
             if roles_organizations:
                 for role_name in roles_organizations:
-                    base = DBSession.query(BaseGroup).filter_by(name=role_name,
-                                                                dictionary_default=True).first()
-                    if not base:
+                    pair = BASEGROUP_NAMES_REVERSE.get(role_name)
+                    if pair is None or pair not in DICTIONARY_DEFAULTS:
                         request.response.status = HTTPNotFound.code
                         return {'error': str("No such role in the system")}
+                    namespace, action = pair
 
-                    group = DBSession.query(Group).filter_by(base_group_id=base.id,
-                                                             subject_object_id=object_id,
-                                                             subject_client_id=client_id).first()
-
-                    client = DBSession.query(Client).filter_by(id=request.authenticated_userid).first()
-
-                    userlogged = DBSession.query(User).filter_by(id=client.user_id).first()
-
-                    # Chunk 11.7 amendment 2026-04-26: route through dispatch (was
-                    # 3-branch hand-rolled SQL: `userlogged in group.users` (specific),
-                    # `userlogged.organizations × group.organizations` (org-derived,
-                    # vacuous in production per Open Q2), `userlogged in
-                    # override_group.users` (wildcard); under KETO_ENABLED all 3
-                    # would return stale SQL and falsely deny role-mgmt). Dispatch
-                    # collapses specific + wildcard via batch_check; org-derived
-                    # path dropped (would need separate refactor if/when revived).
-                    from lingvodoc import acl as _acl
                     permitted = bool(userlogged.is_active and _acl.check_dispatch_for_user(
-                        userlogged, base.action, base.subject, (client_id, object_id)))
+                        userlogged, action, namespace, (client_id, object_id)))
 
                     if permitted:
-                        orgs = roles_organizations[role_name]
-                        for orgid in orgs:
-                            org = DBSession.query(Organization).filter_by(id=orgid).first()
-                            if org:
-                                if org not in group.organizations:
-                                    group.organizations.append(org)
+                        if roles_organizations[role_name]:
+                            log.warning(
+                                "[edit_dictionary_roles] org-derived perms branch "
+                                "called with payload but is now a no-op (Bucket C: "
+                                "organization_to_group_association vacuous in "
+                                "production + not Keto-mirrored). Payload: %r",
+                                roles_organizations[role_name])
                     else:
                         if roles_organizations[role_name]:
                             request.response.status = HTTPForbidden.code
@@ -973,33 +963,26 @@ def delete_dictionary_roles(request):  # & in docs
     dictionary = DBSession.query(Dictionary).filter_by(client_id=client_id, object_id=object_id).first()
     if dictionary:
         if not dictionary.marked_for_deletion:
+            # Chunk 11.8 refactor 2026-04-26: same shape as edit_dictionary_roles.
+            from lingvodoc.permissions import (
+                BASEGROUP_NAMES_REVERSE, DICTIONARY_DEFAULTS,
+                revoke_user_permission_by_pair,
+            )
+            from lingvodoc import acl as _acl
+
+            client = DBSession.query(Client).filter_by(id=request.authenticated_userid).first()
+            userlogged = DBSession.query(User).filter_by(id=client.user_id).first()
+
             if roles_users:
                 for role_name in roles_users:
-                    base = DBSession.query(BaseGroup).filter_by(name=role_name,
-                                                                dictionary_default=True).first()
-                    if not base:
+                    pair = BASEGROUP_NAMES_REVERSE.get(role_name)
+                    if pair is None or pair not in DICTIONARY_DEFAULTS:
                         request.response.status = HTTPNotFound.code
                         return {'error': str("No such role in the system")}
+                    namespace, action = pair
 
-                    group = DBSession.query(Group).filter_by(base_group_id=base.id,
-                                                             subject_object_id=object_id,
-                                                             subject_client_id=client_id).first()
-
-                    client = DBSession.query(Client).filter_by(id=request.authenticated_userid).first()
-
-                    userlogged = DBSession.query(User).filter_by(id=client.user_id).first()
-
-                    # Chunk 11.7 amendment 2026-04-26: route through dispatch (was
-                    # 3-branch hand-rolled SQL: `userlogged in group.users` (specific),
-                    # `userlogged.organizations × group.organizations` (org-derived,
-                    # vacuous in production per Open Q2), `userlogged in
-                    # override_group.users` (wildcard); under KETO_ENABLED all 3
-                    # would return stale SQL and falsely deny role-mgmt). Dispatch
-                    # collapses specific + wildcard via batch_check; org-derived
-                    # path dropped (would need separate refactor if/when revived).
-                    from lingvodoc import acl as _acl
                     permitted = bool(userlogged.is_active and _acl.check_dispatch_for_user(
-                        userlogged, base.action, base.subject, (client_id, object_id)))
+                        userlogged, action, namespace, (client_id, object_id)))
 
                     if permitted:
                         users = roles_users[role_name]
@@ -1009,10 +992,9 @@ def delete_dictionary_roles(request):  # & in docs
                                 if user.id == userlogged.id:
                                     request.response.status = HTTPForbidden.code
                                     return {'error': str("Cannot delete roles from self")}
-                                # revoke_user_permission idempotent; guard dropped.
-                                revoke_user_permission(
-                                    user, group.parent,
-                                    subject_id=(group.subject_client_id, group.subject_object_id))
+                                revoke_user_permission_by_pair(
+                                    user, namespace, action,
+                                    subject_id=(client_id, object_id))
                     else:
                         if roles_users[role_name]:
                             request.response.status = HTTPForbidden.code
@@ -1020,39 +1002,23 @@ def delete_dictionary_roles(request):  # & in docs
 
             if roles_organizations:
                 for role_name in roles_organizations:
-                    base = DBSession.query(BaseGroup).filter_by(name=role_name,
-                                                                dictionary_default=True).first()
-                    if not base:
+                    pair = BASEGROUP_NAMES_REVERSE.get(role_name)
+                    if pair is None or pair not in DICTIONARY_DEFAULTS:
                         request.response.status = HTTPNotFound.code
                         return {'error': str("No such role in the system")}
+                    namespace, action = pair
 
-                    group = DBSession.query(Group).filter_by(base_group_id=base.id,
-                                                             subject_object_id=object_id,
-                                                             subject_client_id=client_id).first()
-
-                    client = DBSession.query(Client).filter_by(id=request.authenticated_userid).first()
-
-                    userlogged = DBSession.query(User).filter_by(id=client.user_id).first()
-
-                    # Chunk 11.7 amendment 2026-04-26: route through dispatch (was
-                    # 3-branch hand-rolled SQL: `userlogged in group.users` (specific),
-                    # `userlogged.organizations × group.organizations` (org-derived,
-                    # vacuous in production per Open Q2), `userlogged in
-                    # override_group.users` (wildcard); under KETO_ENABLED all 3
-                    # would return stale SQL and falsely deny role-mgmt). Dispatch
-                    # collapses specific + wildcard via batch_check; org-derived
-                    # path dropped (would need separate refactor if/when revived).
-                    from lingvodoc import acl as _acl
                     permitted = bool(userlogged.is_active and _acl.check_dispatch_for_user(
-                        userlogged, base.action, base.subject, (client_id, object_id)))
+                        userlogged, action, namespace, (client_id, object_id)))
 
                     if permitted:
-                        orgs = roles_organizations[role_name]
-                        for orgid in orgs:
-                            org = DBSession.query(Organization).filter_by(id=orgid).first()
-                            if org:
-                                if org in group.organizations:
-                                    group.organizations.remove(org)
+                        if roles_organizations[role_name]:
+                            log.warning(
+                                "[delete_dictionary_roles] org-derived perms branch "
+                                "called with payload but is now a no-op (Bucket C: "
+                                "organization_to_group_association vacuous in "
+                                "production + not Keto-mirrored). Payload: %r",
+                                roles_organizations[role_name])
                     else:
                         if roles_organizations[role_name]:
                             request.response.status = HTTPForbidden.code

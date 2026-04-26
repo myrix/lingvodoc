@@ -897,79 +897,87 @@ def translationatom_contents(translationatom):
 
 
 def edit_role(dict_or_persp, user_id, role_id, client_id, organization=False, dictionary_default=False, perspective_default=False, action="add"):
-    # TODO: refactor
-    if role_id:
-        user = DBSession.query(User).filter_by(id=user_id).first()
-        org = DBSession.query(dbOrganization).filter_by(id=user_id).first()
-        base = DBSession.query(BaseGroup).filter_by(id=role_id,
-                                                    dictionary_default=dictionary_default,
-                                                    perspective_default=perspective_default
-                                          ).first()
-        if not base:
-            raise ResponseError(message="No such role in the system")
-        group = DBSession.query(Group).filter_by(base_group_id=base.id,
-                                                 subject_object_id=dict_or_persp.object_id,
-                                                 subject_client_id=dict_or_persp.client_id
-                                          ).first()
-        if not group:
-            raise ResponseError(message="No such group in the system")
+    # Chunk 11.8 refactor 2026-04-26: BaseGroup-by-id lookup replaced
+    # with ROLE_ID_TO_NAME constant lookup + rsplit; Group lookup
+    # removed entirely; users branch uses grant/revoke_user_permission_by_pair;
+    # org branch neutralized to no-op + warning (Bucket C —
+    # organization_to_group_association vacuous in production per Open
+    # Q2; not Keto-mirrored). Signature preserved for backwards-compat
+    # with all 8 existing callsites.
+    if not role_id:
+        return
 
-        client = DBSession.query(Client).filter_by(id=client_id).first()
-        userlogged = DBSession.query(User).filter_by(id=client.user_id).first()
+    from lingvodoc.permissions import (
+        ROLE_ID_TO_NAME, DICTIONARY_DEFAULTS, PERSPECTIVE_DEFAULTS,
+        grant_user_permission_by_pair, revoke_user_permission_by_pair,
+    )
+    role_name = ROLE_ID_TO_NAME.get(role_id)
+    if role_name is None:
+        raise ResponseError(message="No such role in the system")
+    # ROLE_ID_TO_NAME values are 'subject_action' strings; actions never
+    # contain underscores (create/delete/edit/view/approve/preview/members),
+    # so rsplit on '_' separates cleanly even when subject contains '_'
+    # (e.g. dictionary_role_create → 'dictionary_role' + 'create').
+    namespace, action_name = role_name.rsplit('_', 1)
 
-        # Chunk 11.7: replace inline permission gate (was direct walks of
-        # group.users / org.groups / override_group.users via Group/BaseGroup)
-        # with check_dispatch_for_user. The dispatcher handles wildcard
-        # (subject_override) via BatchCheck under the hood, so the explicit
-        # override_group lookup is no longer needed. Org-derived permissions
-        # are not enumerated by Keto (organization_to_group_association = 0
-        # rows in production per Open Q2 resolution); this matches direct
-        # behavior in current data.
-        from lingvodoc.acl import check_dispatch_for_user
+    # Validate the (namespace, action) pair against the
+    # dictionary_default / perspective_default flags the caller asserted.
+    pair = (namespace, action_name)
+    if dictionary_default and pair not in DICTIONARY_DEFAULTS:
+        raise ResponseError(message="No such role in the system")
+    if perspective_default and pair not in PERSPECTIVE_DEFAULTS:
+        raise ResponseError(message="No such role in the system")
 
-        permitted = (
-            userlogged is not None and (
-                userlogged.id == 1 or
-                check_dispatch_for_user(
-                    userlogged, base.action, base.subject,
-                    (dict_or_persp.client_id, dict_or_persp.object_id))))
+    user = DBSession.query(User).filter_by(id=user_id).first()
 
-        if not permitted:
-            raise ResponseError(message="Not enough permission")
-        ###
+    client = DBSession.query(Client).filter_by(id=client_id).first()
+    userlogged = DBSession.query(User).filter_by(id=client.user_id).first()
 
+    # Chunk 11.7 amendment: permission gate via dispatch (was hand-rolled
+    # group.users / org.groups walks). Org-derived perms vacuous per Open Q2.
+    from lingvodoc.acl import check_dispatch_for_user
 
-        if user:
-            if organization:
-                # Org-to-group branch preserved as-is. organization_to_group_association
-                # has 0 rows in production (plan.md Chunk 3); no Chunk 8 helper
-                # exists for org-to-group. Code path effectively dead.
-                if org:
-                    if action == "delete":
-                            if org in group.organizations:
-                                group.organizations.remove(org)
-                    else:
-                            if org not in group.organizations:
-                                group.organizations.append(org)
-            else:
-                if action == "delete":
-                    if user.id == userlogged.id:
-                        raise ResponseError(message="Cannot delete roles from self")
-                    # was: `if user in group.users: group.users.remove(user)` —
-                    # revoke_user_permission is idempotent (no-op if not present),
-                    # so semantic-equivalent. Chunk 9 will add Keto mirror inside.
-                    from lingvodoc.permissions import revoke_user_permission
-                    revoke_user_permission(
-                        user=user, basegroup=base,
-                        subject_id=(dict_or_persp.client_id, dict_or_persp.object_id))
-                else:
-                    # was: `if user not in group.organizations: group.users.append(user)` —
-                    # the legacy check `user not in group.organizations` was a bug
-                    # (User can't be in an Organization list; always True). Effective
-                    # semantic was "always idempotent-append to group.users". Delegate
-                    # to add_user_to_group which does proper idempotency via the
-                    # Chunk 8 wrapper.
-                    add_user_to_group(user, group)
+    permitted = (
+        userlogged is not None and (
+            userlogged.id == 1 or
+            check_dispatch_for_user(
+                userlogged, action_name, namespace,
+                (dict_or_persp.client_id, dict_or_persp.object_id))))
+
+    if not permitted:
+        raise ResponseError(message="Not enough permission")
+
+    if not user:
+        return
+
+    subject_id = (dict_or_persp.client_id, dict_or_persp.object_id)
+
+    if organization:
+        # Bucket C: organization_to_group_association is vacuous in
+        # production (Open Q2; 0 rows) and not Keto-mirrored. The legacy
+        # `group.organizations.append/remove` operations had no observable
+        # effect under SHADOW (org-derived perms unused) and would crash
+        # at Chunk 12 alembic-drop (Group table gone). Neutralized here to
+        # a no-op + warning so the code path stays callable but doesn't
+        # touch the legacy schema. If org-derived perms become a real
+        # feature again, refactor to write the equivalent via Keto subject-set
+        # rules + redesign per the Chunk 3 OPL (currently unused).
+        if user_id:
+            log.warning(
+                "[edit_role] organization=True branch is now a no-op "
+                "(Bucket C: organization_to_group_association vacuous + "
+                "not Keto-mirrored). user_id=%s role_id=%s subject_id=%r action=%s",
+                user_id, role_id, subject_id, action)
+        return
+
+    if action == "delete":
+        if user.id == userlogged.id:
+            raise ResponseError(message="Cannot delete roles from self")
+        revoke_user_permission_by_pair(
+            user, namespace, action_name, subject_id=subject_id)
+    else:
+        grant_user_permission_by_pair(
+            user, namespace, action_name, subject_id=subject_id)
 
 
 def find_lexical_entries_by_tags(tags, field_client_id, field_object_id):
