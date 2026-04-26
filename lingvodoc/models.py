@@ -2422,9 +2422,12 @@ class ACLMixin(object):
         return cls.subject
 
     def __acl__(self):
+        # Chunk 11.9: route through dispatch; pass request so the _keto
+        # branch can resolve self.request.authenticated_userid.
+        from lingvodoc.permissions import acl_by_groups_dispatch
         object_id = self.request.matchdict.get(self.object_id, None)
         client_id = self.request.matchdict.get(self.client_id, None)
-        return acl_by_groups(object_id, client_id, self.subject)
+        return acl_by_groups_dispatch(object_id, client_id, self.subject, self.request)
 
     def __init__(self, request):
         self.request = request
@@ -2436,8 +2439,10 @@ class SimpleAclMixin(object):
         return self.subject
 
     def __acl__(self):
+        # Chunk 11.9: route through dispatch; pass request through.
+        from lingvodoc.permissions import acl_by_groups_single_id_dispatch
         id = self.request.matchdict.get(self.id, None)
-        return acl_by_groups_single_id(id, self.subject)
+        return acl_by_groups_single_id_dispatch(id, self.subject, self.request)
 
     def __init__(self, request):
         self.request = request
@@ -2449,7 +2454,9 @@ class NoIdAclMixin(object):
         return cls.subject
 
     def __acl__(self):
-        return acl_by_subject_override(self.subject)
+        # Chunk 11.9: route through dispatch; pass request through.
+        from lingvodoc.permissions import acl_by_subject_override_dispatch
+        return acl_by_subject_override_dispatch(self.subject, self.request)
 
     def __init__(self, request):
         self.request = request
@@ -2558,11 +2565,15 @@ class PerspectiveEntityAcl(ACLMixin):
     subject = 'lexical_entries_and_entities'
 
     def __acl__(self):
+        # Chunk 11.9: route through dispatch; pass self.request.
+        from lingvodoc.permissions import acl_by_groups_dispatch
         object_id = self.request.matchdict.get('object_id', None)
         client_id = self.request.matchdict.get('client_id', None)
         levoneent = Entity.get((client_id, object_id))
         perspective = levoneent.parent.parent
-        return acl_by_groups(perspective.object_id, perspective.client_id, self.subject)
+        return acl_by_groups_dispatch(
+            perspective.object_id, perspective.client_id,
+            self.subject, self.request)
 
 
 class PerspectivePublishAcl(ACLMixin):
@@ -2575,13 +2586,17 @@ class LexicalViewAcl(ACLMixin):
     subject = 'lexical_entries_and_entities'
 
     def __acl__(self):
+        # Chunk 11.9: route through dispatch; pass self.request.
+        from lingvodoc.permissions import acl_by_groups_dispatch
         acls = []
         object_id = self.request.matchdict['object_id']
         client_id = self.request.matchdict['client_id']
 
         lex = DBSession.query(LexicalEntry).filter_by(client_id=client_id, object_id=object_id).first()
         parent = lex.parent
-        return acls + acl_by_groups(parent.object_id, parent.client_id, self.subject)
+        return acls + acl_by_groups_dispatch(
+            parent.object_id, parent.client_id,
+            self.subject, self.request)
 
 
 class ApproveAllAcl(object):
