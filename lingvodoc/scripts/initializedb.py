@@ -428,10 +428,13 @@ def data_init(manager, accounts, dbname):
                 for field in [field_1,field_2, field_3]:
                     DBSession.add(field)
 
-                for group in base_groups:
-                    if group.name == "Can edit dictionary status":
-                        test_group = group
-                edit_role(test_dict, test_account.id, test_group.id, admin_account.id, dictionary_default=True)
+                # Chunk 12: `base_groups` list was deleted with the legacy
+                # seed; the role id "Can edit dictionary status" maps to
+                # ('dictionary_status', 'edit') → ROLE_CATALOG['dictionary_status_edit'].
+                from lingvodoc.permissions import ROLE_CATALOG
+                edit_role(test_dict, test_account.id,
+                          ROLE_CATALOG['dictionary_status_edit'],
+                          admin_account.id, dictionary_default=True)
 
                 lex_entry_1 = create_lexicalentry([test_client.id, None], [test_persp.client_id, test_persp.object_id],
                                                                              save_object=True)
