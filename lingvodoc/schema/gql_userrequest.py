@@ -2,9 +2,7 @@ import graphene
 
 from lingvodoc.models import (
     User as dbUser,
-    BaseGroup as dbBaseGroup,
     Client,
-    Group as dbGroup,
     Grant as dbGrant,
     Organization as dbOrganization,
     Dictionary as dbDictionary,

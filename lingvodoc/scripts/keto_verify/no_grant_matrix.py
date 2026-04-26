@@ -43,13 +43,10 @@ def main():
 
     from lingvodoc.acl import check_direct, check_keto
     from lingvodoc.models import (
-        BaseGroup,
         Client,
         DBSession,
         DictionaryPerspective,
-        Group,
         User,
-        user_to_group_association,
     )
     # Chunk 9.5 — opt out of poison_log: this procedure invokes check_direct
     # which reads legacy tables. No-op if poison_log is not installed.

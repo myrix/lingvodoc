@@ -25,11 +25,9 @@ from lingvodoc.models import (
     Client,
     DBSession,
     DictionaryPerspective as dbDictionaryPerspective,
-    Group as dbGroup,
     LexicalEntry as dbLexicalEntry,
     User as dbUser,
     ObjectTOC as dbObjectTOC,
-    BaseGroup as dbBaseGroup,
     Dictionary as dbDictionary,
     TranslationGist as dbTranslationGist,
     Client as dbClient

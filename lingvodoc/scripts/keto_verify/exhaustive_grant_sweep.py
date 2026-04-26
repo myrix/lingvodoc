@@ -46,10 +46,7 @@ def main():
     from lingvodoc import keto_client
     from lingvodoc.keto_client import ALL, encode_object
     from lingvodoc.models import (
-        BaseGroup,
         DBSession,
-        Group,
-        user_to_group_association,
     )
     # Chunk 9.5 — opt out of poison_log: this procedure LEGITIMATELY reads
     # legacy tables as the SQL-side of parity check. No-op if poison_log

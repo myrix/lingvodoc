@@ -32,14 +32,12 @@ from sqlalchemy.sql.expression import Grouping
 from lingvodoc.cache.caching import CACHE
 
 from lingvodoc.models import (
-    BaseGroup as dbBaseGroup,
     Client as dbClient,
     DBSession,
     Dictionary as dbDictionary,
     DictionaryPerspective as dbPerspective,
     Entity as dbEntity,
     Grant as dbGrant,
-    Group as dbGroup,
     JSONB,
     Language as dbLanguage,
     LexicalEntry as dbLexicalEntry,

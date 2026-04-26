@@ -115,9 +115,7 @@ def main():
 
     from lingvodoc import acl
     from lingvodoc.models import (
-        BaseGroup,
         DBSession,
-        Group,
         User,
     )
     # Chunk 9.5 — opt out of poison_log: this procedure legitimately

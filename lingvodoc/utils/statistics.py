@@ -29,7 +29,6 @@ from lingvodoc.schema.gql_holders import ResponseError
 import lingvodoc.scripts.export_parser_result as export_parser_result
 
 from lingvodoc.models import (
-    BaseGroup,
     Client,
     DBSession,
     Dictionary,
@@ -38,7 +37,6 @@ from lingvodoc.models import (
     ENGLISH_LOCALE,
     Entity,
     Field,
-    Group,
     Language,
     LexicalEntry,
     ParserResult,

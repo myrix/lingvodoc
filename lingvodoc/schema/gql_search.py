@@ -55,8 +55,6 @@ from lingvodoc.models import (
     Entity as dbEntity,
     PublishingEntity as dbPublishingEntity,
     User as dbUser,
-    BaseGroup as dbBaseGroup,
-    Group as dbGroup,
     DBSession,
     Field as dbField,
     TranslationGist as dbTranslationGist,

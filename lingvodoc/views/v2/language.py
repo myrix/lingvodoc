@@ -8,10 +8,8 @@ from lingvodoc.views.v2.utils import (
     language_info
 )
 from lingvodoc.models import (
-    BaseGroup,
     Client,
     DBSession,
-    Group,
     Language,
     User,
     ObjectTOC

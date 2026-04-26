@@ -47,8 +47,6 @@ from lingvodoc.models import (
     TranslationAtom,
     TranslationGist,
     User,
-    Group,
-    BaseGroup,
     DictionaryPerspective,
     ObjectTOC
 )

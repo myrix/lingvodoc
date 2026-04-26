@@ -1,10 +1,8 @@
 
 from lingvodoc.exceptions import CommonException
 from lingvodoc.models import (
-    BaseGroup,
     Client,
     DBSession,
-    Group,
     Language,
     User,
     Grant,

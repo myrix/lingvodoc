@@ -40,7 +40,6 @@ from sqlalchemy.sql.expression import (
 from lingvodoc.cache.caching import CACHE
 
 from lingvodoc.models import (
-    BaseGroup as dbBaseGroup,
     Client as dbClient,
     DBSession,
     Dictionary as dbDictionary,
@@ -49,7 +48,6 @@ from lingvodoc.models import (
     ENGLISH_LOCALE,
     Entity as dbEntity,
     Field as dbField,
-    Group as dbGroup,
     JSONB,
     Language as dbLanguage,
     LexicalEntry as dbLexicalEntry,
@@ -59,7 +57,6 @@ from lingvodoc.models import (
     TranslationAtom as dbTranslationAtom,
     TranslationGist as dbTranslationGist,
     User as dbUser,
-    user_to_group_association,
     ValencyEafData as dbValencyEafData,
     ValencyParserData as dbValencyParserData,
     ValencySourceData as dbValencySourceData,

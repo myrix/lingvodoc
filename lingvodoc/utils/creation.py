@@ -42,8 +42,6 @@ from lingvodoc.models import (
     TranslationAtom,
     TranslationGist,
     User,
-    Group,
-    BaseGroup,
     DictionaryPerspective as Perspective,
     Language,
     DictionaryPerspectiveToField,

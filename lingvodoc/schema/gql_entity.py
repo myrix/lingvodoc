@@ -26,7 +26,6 @@ from sqlalchemy import (
 # Project imports.
 
 from lingvodoc.models import (
-    BaseGroup as dbBaseGroup,
     Client,
     DBSession,
     Dictionary as dbDictionary,
@@ -34,13 +33,11 @@ from lingvodoc.models import (
     ENGLISH_LOCALE,
     Entity as dbEntity,
     Field as dbField,
-    Group as dbGroup,
     Language as dbLanguage,
     LexicalEntry as dbLexicalEntry,
     PublishingEntity as dbPublishingEntity,
     TranslationAtom as dbTranslationAtom,
-    User as dbUser,
-    user_to_group_association)
+    User as dbUser)
 
 from lingvodoc.schema.gql_holders import (
     Accepted,

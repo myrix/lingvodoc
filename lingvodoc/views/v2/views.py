@@ -45,7 +45,6 @@ from webob.multidict import MultiDict, NoVars
 # Project imports.
 
 from lingvodoc.models import (
-    BaseGroup,
     Client,
     DBSession,
     Dictionary,
@@ -55,7 +54,6 @@ from lingvodoc.models import (
     Entity,
     Field,
     Grant,
-    Group,
     Language,
     LexicalEntry,
     Locale,

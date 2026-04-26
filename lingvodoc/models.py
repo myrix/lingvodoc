@@ -2008,15 +2008,15 @@ class PublishingEntity(
                 cls.object_id))
 
 
-user_to_group_association = Table('user_to_group_association', Base.metadata,
-                                  Column('user_id', SLBigInteger(), ForeignKey('user.id')),
-                                  Column('group_id', UUIDType, ForeignKey('group.id'))
-                                  )
-
-organization_to_group_association = Table('organization_to_group_association', Base.metadata,
-                                          Column('organization_id', SLBigInteger(), ForeignKey('organization.id')),
-                                          Column('group_id', UUIDType, ForeignKey('group.id'))
-                                          )
+# Chunk 12: BaseGroup, Group, user_to_group_association,
+# organization_to_group_association deleted. The alembic-drop migration
+# (alembic/versions/k4t0_drop_legacy_perm.py) removes the underlying
+# tables. All permission-CHECK / permission-WRITE flows now route to
+# Keto via permissions.py + acl.py. The User.groups / Organization.groups
+# relationship backrefs (which depended on user_to_group_association /
+# organization_to_group_association via secondary=) are also gone — any
+# code that referenced `user.groups` or `organization.groups` was either
+# cleaned up in earlier Chunk 12 commits or was Bucket-C dead code.
 
 user_to_organization_association = Table('user_to_organization_association', Base.metadata,
                                          Column('user_id', SLBigInteger(), ForeignKey('user.id')),
@@ -2034,82 +2034,9 @@ class User(Base, TableNameMixin, IdMixin, CreatedAtMixin, AdditionalMetadataMixi
     # it's responsible for "deleted user state". True for active, False for deactivated.
     is_active = Column(Boolean, default=True, nullable=False)
     password = relationship("Passhash", uselist=False)
-    # dictionaries = relationship("Dictionary",
-    #                             secondary=user_to_dictionary_association, backref=backref("participated"))
 
     def check_password(self, passwd):
         return bcrypt.verify(passwd, self.password.hash)
-
-        # TODO: last_sync_datetime
-
-
-class BaseGroup(Base, TableNameMixin, IdMixin, CreatedAtMixin):
-    name = Column(UnicodeText, nullable=False)  # readable name
-    groups = relationship('Group', backref=backref("BaseGroup"))
-    subject = Column(UnicodeText, nullable=False)
-    action = Column(UnicodeText, nullable=False)
-    dictionary_default = Column(Boolean, default=False, nullable=False)
-    perspective_default = Column(Boolean, default=False, nullable=False)
-
-
-class Group(Base, TableNameMixin, CreatedAtMixin):
-    __parentname__ = 'BaseGroup'
-    # old_id = Column(SLBigInteger(), autoincrement=True)
-    id = Column(UUIDType, primary_key=True, default=uuid.uuid4)
-    base_group_id = Column(ForeignKey("basegroup.id"), nullable=False)
-    subject_client_id = Column(SLBigInteger())
-    subject_object_id = Column(SLBigInteger())
-    subject_override = Column(Boolean, default=False)
-    users = relationship("User",
-                         secondary=user_to_group_association,
-                         backref=backref("groups"))
-    organizations = relationship("Organization",
-                                 secondary=organization_to_group_association,
-                                 backref=backref("groups"))
-    parent = relationship(__parentname__, backref=backref('group'))
-
-    def __init__(
-        self,
-        *args,
-        **kwargs):
-
-        subject_id = (
-            kwargs.pop('subject_id', None))
-
-        if subject_id is not None:
-
-            kwargs['subject_client_id'] = subject_id[0]
-            kwargs['subject_object_id'] = subject_id[1]
-
-        super().__init__(*args, **kwargs)
-
-    @hybrid_property
-    def subject_id(self):
-
-        return (
-            self.subject_client_id,
-            self.subject_object_id)
-
-    @subject_id.setter
-    def subject_id(self, subject_id):
-
-        if subject_id is None:
-
-            self.subject_client_id = None
-            self.subject_object_id = None
-
-            return
-
-        self.subject_client_id = subject_id[0]
-        self.subject_object_id = subject_id[1]
-
-    @subject_id.comparator
-    def subject_id(cls):
-
-        return (
-            Composite_Id_Comparator(
-                cls.subject_client_id,
-                cls.subject_object_id))
 
 
 class AboutMixin(PrimeTableArgs):

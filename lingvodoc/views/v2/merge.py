@@ -44,18 +44,14 @@ import lingvodoc.merge_perspectives as merge_perspectives
 from lingvodoc.merge_perspectives import mergeDicts
 
 from lingvodoc.models import (
-    BaseGroup,
     Client,
     DBSession,
     Dictionary,
     DictionaryPerspective,
     Entity,
-    Group,
     LexicalEntry,
     ObjectTOC,
-    organization_to_group_association,
     User,
-    user_to_group_association,
     user_to_organization_association
 )
 

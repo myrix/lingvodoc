@@ -20,13 +20,11 @@ from sqlalchemy import tuple_
 from lingvodoc.cache.caching import CACHE
 
 from lingvodoc.models import (
-    BaseGroup as dbBaseGroup,
     Client,
     DBSession,
     DictionaryPerspective as dbPerspective,
     Entity as dbEntity,
     Field as dbField,
-    Group as dbGroup,
     LexicalEntry as dbLexicalEntry,
     PublishingEntity as dbPublishingEntity,
     User as dbUser)

@@ -2,10 +2,8 @@ __author__ = 'alexander'
 
 from lingvodoc.exceptions import CommonException
 from lingvodoc.models import (
-    BaseGroup,
     Client,
     DBSession,
-    Group,
     Organization,
     User
 )

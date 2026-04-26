@@ -45,11 +45,9 @@ import lingvodoc.cache.caching as caching
 
 from lingvodoc.exceptions import CommonException
 from lingvodoc.models import (
-    BaseGroup,
     Client,
     DBSession,
     Email,
-    Group,
     Passhash,
     User
 )

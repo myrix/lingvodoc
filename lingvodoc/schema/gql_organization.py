@@ -24,8 +24,6 @@ from lingvodoc.models import (
     Organization as dbOrganization,
     Client,
     User as dbUser,
-    BaseGroup as dbBaseGroup,
-    Group as dbGroup,
     DBSession
 )
 from lingvodoc.utils.creation import (

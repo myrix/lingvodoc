@@ -21,8 +21,6 @@ from lingvodoc.models import (
     TranslationGist as dbTranslationGist,
     Client,
     User as dbUser,
-    BaseGroup as dbBaseGroup,
-    Group as dbGroup,
     DBSession,
 )
 from lingvodoc.utils.verification import check_client_id

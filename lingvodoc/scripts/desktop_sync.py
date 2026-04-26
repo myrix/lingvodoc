@@ -34,8 +34,6 @@ from lingvodoc.models import (
     User,
     DictionaryPerspectiveToField,
     DictionaryPerspective,
-    BaseGroup,
-    Group,
     PublishingEntity
 
 )

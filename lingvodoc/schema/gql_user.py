@@ -2,10 +2,8 @@ import graphene
 from sqlalchemy import and_
 from lingvodoc.models import (
     User as dbUser,
-    BaseGroup as dbBaseGroup,
     Client,
     Email as dbEmail,
-    Group as dbGroup,
     Passhash,
     DBSession
 )
