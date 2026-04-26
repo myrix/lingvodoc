@@ -25,8 +25,6 @@ from ..models import (
     Passhash,
     Language,
     Locale,
-    BaseGroup,
-    Group,
     Dictionary,
     DictionaryPerspective,
     Client,
@@ -180,22 +178,13 @@ def data_init(manager, accounts, dbname):
         DBSession.flush()
 
 
-        base_groups = []
-# everyone
-#         base_groups.append(BaseGroup(translation_string="Can view users",
-#                                      subject="users",
-#                                      action="view"))
-#         base_groups.append(BaseGroup(translation_string="Can view organizations",
-#                                      subject="dictionary",
-#                                      action="view"))
-#         base_groups.append(BaseGroup(translation_string="Can get dictionaries list",
-#                                      subject="dictionary",
-#                                      action="view"))
-#         base_groups.append(BaseGroup(translation_string="Can get languages list",
-#                                      subject="language",
-#                                      action="view"))
-
-# authenticated
+# Chunk 12: BaseGroup / Group / user_to_group_association tables are
+# gone. The legacy `base_groups = [BaseGroup(...) × 33]` seed block + the
+# per-basegroup admin/test-user Group-creation loops below it have been
+# removed. Translation gists for the 33 role-name strings are still
+# created (they're cosmetic — referenced by the FE for role labels).
+# Permission grants are seeded directly into Keto via the
+# `permissions._keto_write_tuples_safe` calls further down.
         create_gist_from_string = lambda x: create_translation(client_id=client.id,
                                                               contents=[(x, locale_id)],
                                                               gist_type='Service')
@@ -218,248 +207,26 @@ def data_init(manager, accounts, dbname):
                     contents.append((translations[translation_string][key], key))
             create_translation(client_id=client.id, contents=contents, gist_type=gist_type)
 
-        create_gist_from_string("Can create dictionaries")
-        base_groups.append(BaseGroup(name="Can create dictionaries",
-                                     subject="dictionary",
-                                     action="create"))
+        # Translation gists for the 33 role-name strings (cosmetic — used
+        # by the FE for role labels). Iterate the canonical name list from
+        # permissions.BASEGROUP_NAMES.
+        from lingvodoc.permissions import (
+            BASEGROUP_NAMES,
+            _keto_write_tuples_safe,
+        )
+        from lingvodoc import keto_client
 
-        create_gist_from_string("Can create languages")
-        base_groups.append(BaseGroup(name="Can create languages",
-                                     subject="language",
-                                     action="create"))
+        for role_name in BASEGROUP_NAMES.values():
+            create_gist_from_string(role_name)
 
-        create_gist_from_string("Can create organizations")
-        base_groups.append(BaseGroup(name="Can create organizations",
-                                     subject="organization",
-                                     action="create"))
-
-        create_gist_from_string("Can create translation strings")
-        base_groups.append(BaseGroup(name="Can create translation strings",
-                                     subject="translation_string",
-                                     action="create"))
-# owner
-
-        create_gist_from_string("Can edit languages")
-        base_groups.append(BaseGroup(name="Can edit languages",
-                                     subject="language",
-                                     action="edit"))
-        # only if orphaned
-
-        create_gist_from_string("Can delete languages")
-        base_groups.append(BaseGroup(name="Can delete languages",
-                                     subject="language",
-                                     action="delete"))
-
-        create_gist_from_string("Can delete dictionary")
-        base_groups.append(BaseGroup(name="Can delete dictionary",  # not really sure if it is needed
-                                     subject="dictionary",
-                                     action="delete",
-                                     dictionary_default=True))
-
-        create_gist_from_string("Can delete perspective")
-        base_groups.append(BaseGroup(name="Can delete perspective",  # not really sure if it is needed
-                                     subject="perspective",
-                                     action="delete",
-                                     perspective_default=True))
-
-        create_gist_from_string("Can edit user")
-        base_groups.append(BaseGroup(name="Can edit user",
-                                     subject="edit_user",
-                                     action="edit"))
-
-        create_gist_from_string("Can edit dictionary options")
-        base_groups.append(BaseGroup(name="Can edit dictionary options",
-                                     subject="dictionary",
-                                     action="edit",
-                                     dictionary_default=True))
-
-# owner + assigned
-
-        create_gist_from_string("Can get dictionary role list")
-        base_groups.append(BaseGroup(name="Can get dictionary role list",
-                                     subject="dictionary_role",
-                                     action="view",
-                                     dictionary_default=True))
-
-        create_gist_from_string("Can get perspective role list")
-        base_groups.append(BaseGroup(name="Can get perspective role list",
-                                     subject="perspective_role",
-                                     action="view",
-                                     perspective_default=True))
-
-        create_gist_from_string("Can view published lexical entries")
-        base_groups.append(BaseGroup(name="Can view published lexical entries",
-                                     subject="approve_entities",
-                                     action="view",
-                                     perspective_default=True))
-
-        create_gist_from_string("Can create dictionary roles and assign collaborators")
-        base_groups.append(BaseGroup(name="Can create dictionary roles and assign collaborators",
-                                     subject="dictionary_role",
-                                     action="create",
-                                     dictionary_default=True))
-
-        create_gist_from_string("Can create perspective roles and assign collaborators")
-        base_groups.append(BaseGroup(name="Can create perspective roles and assign collaborators",
-                                     subject="perspective_role",
-                                     action="create",
-                                     perspective_default=True))
-
-        create_gist_from_string("Can resign users from dictionary editors")
-        base_groups.append(BaseGroup(name="Can resign users from dictionary editors",
-                                     subject="dictionary_role",
-                                     action="delete",
-                                     dictionary_default=True))
-
-        create_gist_from_string("Can resign users from perspective editors")
-        base_groups.append(BaseGroup(name="Can resign users from perspective editors",
-                                     subject="perspective_role",
-                                     action="delete",
-                                     perspective_default=True))
-
-        create_gist_from_string("Can edit organization")
-        base_groups.append(BaseGroup(name="Can edit organization",
-                                     subject="organization",
-                                     action="edit"))
-
-        create_gist_from_string("Can create perspectives")
-        base_groups.append(BaseGroup(name="Can create perspectives",
-                                     subject="perspective",
-                                     action="create",
-                                     dictionary_default=True))
-
-        create_gist_from_string("Can edit perspective")
-        base_groups.append(BaseGroup(name="Can edit perspective",
-                                     subject="perspective",
-                                     action="edit",
-                                     perspective_default=True))
-
-        create_gist_from_string("Can create lexical entries")
-        base_groups.append(BaseGroup(name="Can create lexical entries",
-                                     subject="lexical_entries_and_entities",
-                                     action="create",
-                                     perspective_default=True))
-
-        create_gist_from_string("Can view unpublished lexical entries")
-        base_groups.append(BaseGroup(name="Can view unpublished lexical entries",
-                                     subject="lexical_entries_and_entities",
-                                     action="view",
-                                     perspective_default=True))
-
-        create_gist_from_string("Can approve lexical entries and publish")
-        base_groups.append(BaseGroup(name="Can approve lexical entries and publish",
-                                     subject="approve_entities",
-                                     action="create",
-                                     perspective_default=True))
-
-        create_gist_from_string("Can deactivate lexical entries")
-        base_groups.append(BaseGroup(name="Can deactivate lexical entries",
-                                     subject="approve_entities",
-                                     action="delete",
-                                     perspective_default=True))
-
-        create_gist_from_string("Can merge dictionaries and perspectives")
-        base_groups.append(BaseGroup(name="Can merge dictionaries and perspectives",
-                                     subject="merge",
-                                     action="create",
-                                     dictionary_default=True))
-
-        create_gist_from_string("Can delete lexical entries and entities")
-        base_groups.append(BaseGroup(name="Can delete lexical entries and entities",
-                                     subject="lexical_entries_and_entities",
-                                     action="delete",
-                                     perspective_default=True))
-
-        create_gist_from_string("Can edit translationatom")
-        base_groups.append(BaseGroup(name="Can edit translationatom",
-                                     subject="translations",
-                                     action="edit"))
-
-        create_gist_from_string("Can delete translationgist")
-        base_groups.append(BaseGroup(name="Can delete translationgist",
-                                     subject="translations",
-                                     action="delete"))
-
-        create_gist_from_string("Can create grants")
-        base_groups.append(BaseGroup(name="Can create grants ",
-                                     subject="grant",
-                                     action="create"))
-
-        create_gist_from_string("Can approve grants")
-        base_groups.append(BaseGroup(name="Can approve grants",
-                                     subject="grant",
-                                     action="approve"))
-
-        create_gist_from_string("Can approve organizations")
-        base_groups.append(BaseGroup(name="Can approve organizations",
-                                     subject="organization",
-                                     action="approve"))
-
-        create_gist_from_string("Can edit dictionary status")
-        base_groups.append(BaseGroup(name="Can edit dictionary status",
-                                     subject="dictionary_status",
-                                     action="edit",
-                                     dictionary_default=True))
-
-        create_gist_from_string("Can edit perspective status")
-        base_groups.append(BaseGroup(name="Can edit perspective status",
-                                     subject="perspective_status",
-                                     action="edit",
-                                     perspective_default=True))
-
-
-        # create_gist_from_string("Can delete lexical entries")
-        # base_groups.append(BaseGroup(name="Can delete lexical entries",
-        #                              subject="lexical_entries_and_entities",
-        #                              action="delete",
-        #                              perspective_default=True))
-
-
-
-
-
-        for base_group in base_groups:
-            DBSession.add(base_group)
-
-        DBSession.flush()
-
-        # admin groups with overrides
-        adm_group_list = []
-        for base_group in base_groups:
-            adm_group_list.append(Group(base_group_id=base_group.id, subject_override=True))
-            for adm_group in adm_group_list:
-                DBSession.add(adm_group)
-                if not adm_group in admin_account.groups:
-                    admin_account.groups.append(adm_group)
-        DBSession.flush()
-
-        # --- Chunk 9.5+ Keto-side seeding (per "initializedb.py disposition"
-        # decision (d) in plans/2026_04_14_keto_permissions/rationale.md). ---
-        # Mirrors the legacy admin-grants block above into Keto: every
-        # basegroup becomes an `<subject>:__all__#<action>@User:<admin_id>`
-        # tuple, matching what migrate_to_keto would produce from the
-        # legacy state. Coexists with the legacy block during the
-        # transition; Chunk 12 removes the legacy block above (BaseGroup
-        # creation + Group creation + adm_group_list loop) and leaves only
-        # this Keto-seeding block as the canonical admin-permissions setup.
-        # On fresh-from-empty CI provisioning, this ensures Keto has the
-        # admin tuples the post-Chunk-12 check_keto path expects.
-        try:
-            from lingvodoc import keto_client
-            from lingvodoc.permissions import _keto_write_tuples_safe
-            keto_admin_tuples = [
-                (bg.subject, keto_client.ALL, bg.action, admin_account.id)
-                for bg in base_groups
-            ]
-            _keto_write_tuples_safe(keto_admin_tuples)
-            print(f"Seeded {len(keto_admin_tuples)} admin Keto tuples (subject_override→__all__).")
-        except Exception as exc:
-            # Non-fatal: legacy admin grants are functional via the SQL
-            # path above; Keto seeding failure leaves the system in
-            # legacy-only state. Log loudly; operator runs migrate_to_keto
-            # to recover. Defensive — Chunk 12 removes the legacy fallback
-            # and this becomes hard-required.
-            print(f"WARNING: Keto admin-tuple seeding failed: {exc}", file=sys.stderr)
+        # Admin Keto seeding: every (subject, action) becomes a
+        # `<subject>:__all__#<action>@User:<admin_id>` wildcard tuple.
+        keto_admin_tuples = [
+            (subject, keto_client.ALL, action, admin_account.id)
+            for (subject, action) in BASEGROUP_NAMES.keys()
+        ]
+        _keto_write_tuples_safe(keto_admin_tuples)
+        print(f"Seeded {len(keto_admin_tuples)} admin Keto tuples (subject_override→__all__).")
 
         if test_init:
             try:
@@ -477,35 +244,24 @@ def data_init(manager, accounts, dbname):
                 test_email.user = test_account
                 DBSession.add(test_email)
                 DBSession.add(test_client)
-                basegroups = []
-                basegroups += [DBSession.query(BaseGroup).filter_by(name="Can create dictionaries").first()]
-                basegroups += [DBSession.query(BaseGroup).filter_by(name="Can create languages").first()]
-                basegroups += [DBSession.query(BaseGroup).filter_by(name="Can create organizations").first()]
-                basegroups += [DBSession.query(BaseGroup).filter_by(name="Can create translation strings").first()]
-                groups = []
-                for base in basegroups:
-                    groups += [DBSession.query(Group).filter_by(subject_override=True, base_group_id=base.id).first()]
-                for group in groups:
-                    if group not in test_account.groups:
-                        test_account.groups.append(group)
+                # Test-user wildcard create-permissions seed (4 wildcards
+                # equivalent to the legacy 'Can create dictionaries/languages/
+                # organizations/translation strings' grants).
+                from lingvodoc import keto_client
+                from lingvodoc.permissions import _keto_write_tuples_safe
+                test_wildcards = [
+                    ('dictionary', 'create'),
+                    ('language', 'create'),
+                    ('organization', 'create'),
+                    ('translation_string', 'create'),
+                ]
+                keto_test_tuples = [
+                    (subject, keto_client.ALL, action, test_account.id)
+                    for (subject, action) in test_wildcards
+                ]
+                _keto_write_tuples_safe(keto_test_tuples)
+                print(f"Seeded {len(keto_test_tuples)} test-user Keto tuples.")
                 DBSession.flush()
-
-                # --- Chunk 9.5+ Keto-side seeding for test user ---
-                # Same Chunk-12 transition logic as the admin block above.
-                # Mirrors the test_account.groups.append(group) loop into
-                # Keto: each of the 4 basegroups becomes a
-                # `<subject>:__all__#<action>@User:<test_account_id>` tuple.
-                try:
-                    from lingvodoc import keto_client
-                    from lingvodoc.permissions import _keto_write_tuples_safe
-                    keto_test_tuples = [
-                        (bg.subject, keto_client.ALL, bg.action, test_account.id)
-                        for bg in basegroups
-                    ]
-                    _keto_write_tuples_safe(keto_test_tuples)
-                    print(f"Seeded {len(keto_test_tuples)} test-user Keto tuples.")
-                except Exception as exc:
-                    print(f"WARNING: Keto test-user-tuple seeding failed: {exc}", file=sys.stderr)
                 translationatom = DBSession.query(TranslationAtom)\
                     .join(TranslationGist).\
                     filter(TranslationAtom.content == "WiP",
@@ -536,14 +292,15 @@ def data_init(manager, accounts, dbname):
                                        parent_object_id=russian_language.object_id,
                                        state_translation_gist_client_id=state_gist.client_id,
                                        state_translation_gist_object_id=state_gist.object_id)
-                for base in DBSession.query(BaseGroup).filter_by(dictionary_default=True):
-                    new_group = Group(parent=base,
-                                      subject_object_id=test_dict.object_id,
-                                      subject_client_id=test_dict.client_id)
-                    DBSession.add(new_group)
-                    DBSession.flush()
                 DBSession.add(test_dict)
                 DBSession.flush()
+                # Test-dict default-role grants for test_account → Keto.
+                from lingvodoc.permissions import (
+                    grant_default_permissions, DICTIONARY_DEFAULTS)
+                grant_default_permissions(
+                    [test_account],
+                    subject_id=(test_dict.client_id, test_dict.object_id),
+                    defaults=DICTIONARY_DEFAULTS)
 
                 test_persp = DictionaryPerspective(client_id=test_client.id,
                                                    translation_gist_client_id=le_persp_name_gist.client_id,
@@ -552,14 +309,14 @@ def data_init(manager, accounts, dbname):
                                                    parent_object_id=test_dict.object_id,
                                                    state_translation_gist_client_id=state_gist.client_id,
                                                    state_translation_gist_object_id=state_gist.object_id)
-                for base in DBSession.query(BaseGroup).filter_by(perspective_default=True):
-                    new_group = Group(parent=base,
-                                      subject_object_id=test_persp.object_id,
-                                      subject_client_id=test_persp.client_id)
-                    DBSession.add(new_group)
-                    DBSession.flush()
                 DBSession.add(test_persp)
                 DBSession.flush()
+                # Test-persp default-role grants for test_account → Keto.
+                from lingvodoc.permissions import PERSPECTIVE_DEFAULTS
+                grant_default_permissions(
+                    [test_account],
+                    subject_id=(test_persp.client_id, test_persp.object_id),
+                    defaults=PERSPECTIVE_DEFAULTS)
 
                 test_persp_link = DictionaryPerspective(client_id=test_client.id,
                                                    translation_gist_client_id=par_persp_name_gist.client_id,
@@ -568,14 +325,13 @@ def data_init(manager, accounts, dbname):
                                                    parent_object_id=test_dict.object_id,
                                                    state_translation_gist_client_id=state_gist.client_id,
                                                    state_translation_gist_object_id=state_gist.object_id)
-                for base in DBSession.query(BaseGroup).filter_by(perspective_default=True):
-                    new_group = Group(parent=base,
-                                      subject_object_id=test_persp_link.object_id,
-                                      subject_client_id=test_persp_link.client_id)
-                    DBSession.add(new_group)
-                    DBSession.flush()
                 DBSession.add(test_persp_link)
                 DBSession.flush()
+                # Test-persp-link default-role grants for test_account → Keto.
+                grant_default_permissions(
+                    [test_account],
+                    subject_id=(test_persp_link.client_id, test_persp_link.object_id),
+                    defaults=PERSPECTIVE_DEFAULTS)
 
                 word_field = Field(client_id=test_client.id,
                                    translation_gist_client_id=word_gist.client_id,
