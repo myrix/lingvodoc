@@ -21,7 +21,7 @@ from lingvodoc.models import (
     User as dbUser,
     UserBlobs as dbUserBlobs,
 )
-from lingvodoc.utils.creation import create_gists_with_atoms, update_metadata, add_user_to_group
+from lingvodoc.utils.creation import create_gists_with_atoms, update_metadata
 from lingvodoc.schema.gql_holders import (
     ResponseError,
     ObjectVal,

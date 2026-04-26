@@ -49,7 +49,6 @@ from lingvodoc.models import (
     User)
 
 from lingvodoc.utils import ids_to_id_query
-from lingvodoc.utils.creation import add_user_to_group
 
 from lingvodoc.cache.caching import CACHE
 

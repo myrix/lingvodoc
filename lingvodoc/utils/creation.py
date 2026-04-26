@@ -71,39 +71,14 @@ from pdb import set_trace as A
 log = logging.getLogger(__name__)
 
 
-def add_user_to_group(user, group):
-    """Thin wrapper over lingvodoc.permissions.grant_user_permission (Keto Chunk 8).
-
-    Existing callers pass an already-constructed Group instance; we extract its
-    identifying fields and delegate. Chunk 9 will add Keto write-through inside
-    grant_user_permission, so all existing add_user_to_group call sites
-    automatically get Keto mirroring without per-caller edits.
-
-    Delegation rules:
-      - group.subject_override=True           → wildcard grant
-      - group.subject_client_id + _object_id  → compound subject_id tuple
-      - only _object_id (single-int, org)     → single-int subject_id
-      - neither set + not override            → fall back to legacy append
-        (shouldn't happen in current data; defensive)
-    """
-    from lingvodoc.permissions import grant_user_permission
-
-    if group.subject_override:
-        grant_user_permission(
-            user=user, basegroup=group.parent, subject_override=True)
-    elif group.subject_client_id is not None and group.subject_object_id is not None:
-        grant_user_permission(
-            user=user, basegroup=group.parent,
-            subject_id=(group.subject_client_id, group.subject_object_id))
-    elif group.subject_object_id is not None:
-        # Single-int form (organization namespace in current data)
-        grant_user_permission(
-            user=user, basegroup=group.parent,
-            subject_id=group.subject_object_id)
-    else:
-        # Defensive fallback: preserves legacy behavior if neither shape applies.
-        if user not in group.users:
-            group.users.append(user)
+# Chunk 12: `add_user_to_group(user, group)` was a thin wrapper over
+# `permissions.grant_user_permission` that took a pre-constructed Group ORM
+# instance and extracted its (subject, action, subject_id) fields. With
+# Group / BaseGroup deleted in Chunk 12 alembic drop, the function has no
+# usable arguments and is removed. Callers that took (user, group) pairs
+# were either dead-code (merge.py:_move_users_via_keto_enumeration) or
+# already migrated to (user, namespace, action, subject_id) shape via
+# `permissions.grant_user_permission_by_pair` in Chunk 11.5/11.7/11.8.
 
 def uniq_list(input_list):
     return list(set(input_list))

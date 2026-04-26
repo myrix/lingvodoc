@@ -25,7 +25,6 @@ from lingvodoc.models import (
     Group as dbGroup,
     DBSession,
 )
-from lingvodoc.utils.creation import add_user_to_group
 from lingvodoc.utils.verification import check_client_id
 from lingvodoc.schema.gql_translationatom import TranslationAtom
 

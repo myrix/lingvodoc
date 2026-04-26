@@ -9,7 +9,6 @@ from lingvodoc.models import (
     Passhash,
     DBSession
 )
-from lingvodoc.utils.creation import add_user_to_group
 
 from lingvodoc.schema.gql_holders import (
     LingvodocObjectType,

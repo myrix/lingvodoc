@@ -25,7 +25,6 @@ from lingvodoc.models import (
     DBSession
 )
 
-from lingvodoc.utils.creation import add_user_to_group
 from lingvodoc.utils.verification import check_client_id
 import lingvodoc.cache.caching as caching
 

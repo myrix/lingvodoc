@@ -47,7 +47,6 @@ from sqlalchemy import (
 )
 
 from lingvodoc.cache.caching import CACHE
-from lingvodoc.utils.creation import add_user_to_group
 
 import logging
 

@@ -29,7 +29,6 @@ from lingvodoc.models import (
     DBSession
 )
 from lingvodoc.utils.creation import (
-    add_user_to_group,
     create_gists_with_atoms
 )
 from lingvodoc.permissions import (

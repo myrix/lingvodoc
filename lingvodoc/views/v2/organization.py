@@ -32,7 +32,6 @@ from sqlalchemy.exc import IntegrityError
 import logging
 
 log = logging.getLogger(__name__)
-from lingvodoc.utils.creation import add_user_to_group
 from lingvodoc.permissions import (
     add_user_to_organization,
     remove_user_from_organization,

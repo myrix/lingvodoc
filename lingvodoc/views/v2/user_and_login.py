@@ -56,7 +56,6 @@ from lingvodoc.models import (
 from lingvodoc.views.v2.utils import (
     get_user_by_client_id
 )
-from lingvodoc.utils.creation import add_user_to_group
 
 
 # Setting up logging.

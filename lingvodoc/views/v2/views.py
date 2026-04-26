@@ -75,7 +75,7 @@ from sqlalchemy.orm.attributes import flag_modified
 
 from lingvodoc.schema.query import schema, Context
 
-from lingvodoc.utils.creation import add_user_to_group, translationgist_contents
+from lingvodoc.utils.creation import translationgist_contents
 from lingvodoc.utils.proxy import ProxyPass
 from lingvodoc.utils.verification import check_client_id
 

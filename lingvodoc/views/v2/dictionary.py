@@ -64,7 +64,6 @@ from sqlalchemy.exc import IntegrityError
 
 import datetime
 import json
-from lingvodoc.utils.creation import add_user_to_group
 from lingvodoc.permissions import revoke_user_permission
 from lingvodoc.views.v2.utils import unimplemented
 from lingvodoc.views.v2.delete import real_delete_dictionary

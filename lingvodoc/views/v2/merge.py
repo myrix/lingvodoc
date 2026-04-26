@@ -75,38 +75,12 @@ from lingvodoc.cache.caching import CACHE
 from lingvodoc import keto_client, permissions
 from lingvodoc.acl import check_dispatch as acl_check
 from lingvodoc.permissions import revoke_user_permission
-from lingvodoc.utils.creation import add_user_to_group
 
-
-def _move_users_via_keto_enumeration(src_group, dst_group, base):
-    """Chunk 9.3 Step 4 helper for the merge.py role-copy pattern.
-
-    Replaces the legacy `users = list(src_group.users); for user in users:
-    revoke + add` enumeration. Lists users with the matching grant via
-    Keto, bulk-fetches User instances (legacy helpers expect User objects),
-    then routes through the existing revoke/add_user_to_group pair.
-
-    Same end state as the legacy code on both sides (SQL row moved,
-    Keto tuple moved via the helpers' write-through). Used by the 4
-    role-copy sites in dictionary_merge / perspective_merge.
-    """
-    if src_group.subject_override:
-        src_obj = keto_client.ALL
-    elif src_group.subject_client_id is not None:
-        src_obj = f"{src_group.subject_client_id}_{src_group.subject_object_id}"
-    else:
-        src_obj = str(src_group.subject_object_id)
-    user_relations = permissions.list_permissions_on_object_dispatch(base.subject, src_obj)
-    user_ids = [
-        uid for uid, rels in user_relations.items() if base.action in rels]
-    if not user_ids:
-        return
-    users = DBSession.query(User).filter(User.id.in_(user_ids)).all()
-    src_subject_id = (src_group.subject_client_id, src_group.subject_object_id)
-    for user in users:
-        # Guards dropped: revoke/add_user_to_group are idempotent.
-        revoke_user_permission(user, base, subject_id=src_subject_id)
-        add_user_to_group(user, dst_group)
+# Chunk 12: `_move_users_via_keto_enumeration` was the Chunk 9.3 helper
+# for moving Group memberships across Group rows. Its callers were
+# replaced by `move_users_between_subjects` in Chunk 11.5; the helper
+# itself was already dead by the Chunk 12 inventory and is removed
+# here along with the `add_user_to_group` import.
 
 log = logging.getLogger(__name__)
 

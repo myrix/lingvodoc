@@ -72,7 +72,6 @@ from lingvodoc.schema.gql_holders import (
 from lingvodoc.utils import statistics, explain_analyze
 
 from lingvodoc.utils.creation import (
-    add_user_to_group,
     create_dbdictionary,
     create_dictionary_persp_to_field,
     create_gists_with_atoms,

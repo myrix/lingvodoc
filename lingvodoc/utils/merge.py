@@ -61,7 +61,6 @@ from lingvodoc.views.v2.merge import (
 )
 
 from lingvodoc.views.v2.utils import message, unimplemented
-from lingvodoc.utils.creation import add_user_to_group
 from lingvodoc.schema.gql_holders import ResponseError
 
 from lingvodoc.views.v2.utils import (
