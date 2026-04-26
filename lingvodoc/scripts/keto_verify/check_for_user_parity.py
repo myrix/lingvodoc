@@ -16,6 +16,22 @@ the overload code path evenly at low cost — seconds per 10k iterations
 vs hours for the iterative — and catches any `_for_user` bug BEFORE the
 iterative commits to the slow path.
 
+NOTE on KETO_ENABLED=true mode (per plans/2026_04_14_keto_permissions/
+cutover_rehearsal_protocol.md "Note on Procedure I"):
+This procedure was designed for the dual-write era (Chunks 9-11.5
+SHADOW mode) where check_direct and check_keto must agree. Under
+KETO_ENABLED=true, dispatch routes new grants to Keto only — SQL
+`user_to_group_association` becomes intentionally stale relative to
+Keto for any post-cutover write. Random sampling will hit some of
+these post-cutover-created tuples and flag them as mismatches.
+**Direction matters under KETO_ENABLED:**
+  - `direct=False, keto=True` (Keto has post-cutover grant SQL doesn't
+    know about) — EXPECTED, not a bug
+  - `direct=True, keto=False` (SQL has a grant Keto missed) — REAL BUG
+    (write-path bypass that lost data)
+Acceptable result under KETO_ENABLED: zero `direct=True, keto=False`
+mismatches; any number of `direct=False, keto=True` is fine.
+
 Usage:
     python -m lingvodoc.scripts.keto_verify.check_for_user_parity \\
         <config.ini> [--samples N] [--seed S]
