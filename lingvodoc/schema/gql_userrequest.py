@@ -48,6 +48,10 @@ from sqlalchemy import (
 
 from lingvodoc.cache.caching import CACHE
 from lingvodoc.utils.creation import add_user_to_group
+
+import logging
+
+log = logging.getLogger(__name__)
 from lingvodoc.permissions import add_user_to_organization
 
 class Subject(graphene.ObjectType):
@@ -176,11 +180,26 @@ class AcceptUserRequest(graphene.Mutation):
                     if userrequest.subject['user_id'] not in grant.owners:
                         grant.owners.append(userrequest.subject['user_id'])
                         flag_modified(grant, 'owners')
-                    if grant.additional_metadata is not None and grant.additional_metadata.get('roles'):
-                        for role in grant.additional_metadata['roles']:
-                            group = DBSession.query(dbGroup).filter_by(id=role).one()
-                            # add_user_to_group idempotent; guard dropped.
-                            add_user_to_group(user, group)
+                    # Chunk 11.7: read role_tuples (Alembic A populates them
+                    # from legacy Group.id roles list); dispatch each grant
+                    # via grant_user_permission_from_role_tuple. Falls back
+                    # to legacy `roles` for grants whose role_tuples weren't
+                    # populated (defensive — shouldn't happen post-Alembic-A).
+                    from lingvodoc.permissions import grant_user_permission_from_role_tuple
+                    if grant.additional_metadata is not None:
+                        role_tuples = grant.additional_metadata.get('role_tuples')
+                        if role_tuples:
+                            for rt in role_tuples:
+                                grant_user_permission_from_role_tuple(user, rt)
+                        elif grant.additional_metadata.get('roles'):
+                            log.warning(
+                                "[Chunk 11.7] grant_id=%s has roles but no "
+                                "role_tuples; falling back to legacy "
+                                "Group.id lookup. Run alembic upgrade head.",
+                                grant.id)
+                            for role in grant.additional_metadata['roles']:
+                                group = DBSession.query(dbGroup).filter_by(id=role).one()
+                                add_user_to_group(user, group)
 
                 elif userrequest.type == 'add_dict_to_grant':
                     grant = DBSession.query(dbGrant).filter_by(id=userrequest.subject['grant_id']).first()
@@ -217,6 +236,12 @@ class AcceptUserRequest(graphene.Mutation):
                         grant.additional_metadata = dict()
                     if grant.additional_metadata.get('roles', None) is None:
                         grant.additional_metadata['roles'] = list()
+                    # Chunk 11.7: dual-write `role_tuples` alongside legacy
+                    # `roles`. role_tuples is the post-Chunk-12 storage shape;
+                    # `roles` (Group.id list) preserved for rollback safety
+                    # through Chunk 10 → 11.8 bake-in window.
+                    if grant.additional_metadata.get('role_tuples', None) is None:
+                        grant.additional_metadata['role_tuples'] = list()
 
                     # All permissions for the dictionary and its perspectives.
 
@@ -239,11 +264,21 @@ class AcceptUserRequest(graphene.Mutation):
 
                     role_set = (
                         set(grant.additional_metadata['roles']))
+                    # Same shape for role_tuples — comparing 3-element lists.
+                    role_tuple_set = {
+                        tuple(rt)
+                        for rt in grant.additional_metadata['role_tuples']}
+
+                    from lingvodoc.permissions import role_tuple_for_group
 
                     for group in perm_groups:
 
                         if group.id not in role_set:
                             grant.additional_metadata['roles'].append(group.id)
+                        rt = role_tuple_for_group(group)
+                        if rt is not None and tuple(rt) not in role_tuple_set:
+                            grant.additional_metadata['role_tuples'].append(rt)
+                            role_tuple_set.add(tuple(rt))
 
                         for admin in grant_admins:
                             # admin.groups.append(group) = Group.users.append(admin) via backref.

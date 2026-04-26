@@ -1003,3 +1003,79 @@ def grant_user_permission_wildcard(user_id, subject, action):
         .one()
     )
     grant_dispatch(user, basegroup, subject_override=True)
+
+
+# ---------------------------------------------------------------------
+# Role-tuple helpers — Chunk 11.7
+#
+# Grant.additional_metadata['role_tuples'] (added by Alembic A) stores
+# role identifiers as [namespace, action, encoded_object] triples,
+# replacing the Chunk-12-incompatible Group.id list in
+# additional_metadata['roles']. These helpers translate between
+# Group ORM instances (used in the Chunk 11.7-window dual-write
+# `add_dict_to_grant` branch) and the role_tuple wire shape, and
+# resolve role_tuples back to a grant_dispatch call (used in the
+# `grant_permission` accept handler).
+#
+# Post-Chunk-12 the Group ORM is gone; `role_tuple_for_group` becomes
+# unused and can be deleted; `grant_user_permission_from_role_tuple`
+# can drop its BaseGroup lookup once basegroup-by-(subject, action)
+# is replaced by a constant-table lookup (Chunk 11.8 work — see
+# BASEGROUP_NAMES_REVERSE planned addition).
+# ---------------------------------------------------------------------
+
+
+def role_tuple_for_group(group):
+    """Encode a Group ORM instance as the [namespace, action, encoded_obj]
+    triple matching what Chunk 11.7 Alembic A writes into
+    Grant.additional_metadata['role_tuples'].
+
+    Returns None for malformed Group rows (defensive — in current data
+    every Group has an encodable subject shape).
+    """
+    bg = group.parent
+    if group.subject_override:
+        encoded = ALL  # '__all__'
+    elif (group.subject_client_id is not None
+          and group.subject_object_id is not None):
+        encoded = f"{group.subject_client_id}_{group.subject_object_id}"
+    elif group.subject_object_id is not None:
+        encoded = str(group.subject_object_id)
+    else:
+        return None
+    return [bg.subject, bg.action, encoded]
+
+
+def grant_user_permission_from_role_tuple(user, role_tuple):
+    """Resolve a role_tuple `[namespace, action, encoded_obj]` and dispatch
+    the grant. Used by Chunk 11.7 userrequest accept-handler refactor in
+    `views/v2/userrequests.py` and `schema/gql_userrequest.py` for the
+    `grant_permission` branch (replaces the legacy
+    `DBSession.query(Group).filter_by(id=role).one()` + `add_user_to_group`
+    pattern that broke at Chunk 12 alembic drop).
+
+    Logs + skips role_tuples whose (namespace, action) don't resolve to a
+    BaseGroup — shouldn't happen in current data; defensive against
+    Alembic A leaving stale entries.
+    """
+    ns, action, encoded_obj = role_tuple
+    basegroup = (
+        DBSession.query(BaseGroup)
+        .filter_by(subject=ns, action=action)
+        .first())
+    if basegroup is None:
+        log.warning(
+            "[permissions] grant_user_permission_from_role_tuple: no "
+            "BaseGroup for (%s, %s); skipping role_tuple %r",
+            ns, action, role_tuple)
+        return
+
+    if encoded_obj == ALL:
+        grant_dispatch(user, basegroup, subject_override=True)
+    elif '_' in encoded_obj:
+        cid_str, oid_str = encoded_obj.split('_', 1)
+        grant_dispatch(
+            user, basegroup,
+            subject_id=(int(cid_str), int(oid_str)))
+    else:
+        grant_dispatch(user, basegroup, subject_id=int(encoded_obj))

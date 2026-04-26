@@ -48,6 +48,10 @@ from sqlalchemy import (
 from sqlalchemy.exc import IntegrityError
 from uuid import uuid4
 
+import logging
+
+log = logging.getLogger(__name__)
+
 import datetime
 import json
 from sqlalchemy.orm.exc import NoResultFound
@@ -147,11 +151,30 @@ def accept_userrequest(request):
                 if userrequest.subject['user_id'] not in grant.owners:
                     grant.owners.append(userrequest.subject['user_id'])
                     flag_modified(grant, 'owners')
-                if grant.additional_metadata is not None and grant.additional_metadata.get('roles'):
-                    for role in grant.additional_metadata['roles']:
-                        group = DBSession.query(Group).filter_by(id=role).one()
-                        # add_user_to_group idempotent; guard dropped.
-                        add_user_to_group(user, group)
+                # Chunk 11.7: read role_tuples (Alembic A populates them
+                # from legacy Group.id roles list); dispatch each grant via
+                # grant_user_permission_from_role_tuple. Falls back to
+                # legacy `roles` for grants whose role_tuples weren't
+                # populated (shouldn't happen post-Alembic-A, but defensive
+                # during migration window).
+                from lingvodoc.permissions import grant_user_permission_from_role_tuple
+                if grant.additional_metadata is not None:
+                    role_tuples = grant.additional_metadata.get('role_tuples')
+                    if role_tuples:
+                        for rt in role_tuples:
+                            grant_user_permission_from_role_tuple(user, rt)
+                    elif grant.additional_metadata.get('roles'):
+                        # Legacy fallback (Alembic A not yet applied for
+                        # this grant — defensive). Logs to surface the
+                        # migration gap.
+                        log.warning(
+                            "[Chunk 11.7] grant_id=%s has roles but no "
+                            "role_tuples; falling back to legacy Group.id "
+                            "lookup. Run alembic upgrade head to migrate.",
+                            grant.id)
+                        for role in grant.additional_metadata['roles']:
+                            group = DBSession.query(Group).filter_by(id=role).one()
+                            add_user_to_group(user, group)
             elif userrequest.type == 'add_dict_to_grant':
                 grant = DBSession.query(Grant).filter_by(id=userrequest.subject['grant_id']).first()
                 if grant.additional_metadata is None:
@@ -219,11 +242,27 @@ def accept_userrequest(request):
                     grant.additional_metadata = dict()
                 if grant.additional_metadata.get('roles', None) is None:
                     grant.additional_metadata['roles'] = list()
+                # Chunk 11.7: dual-write `role_tuples` alongside legacy
+                # `roles`. role_tuples is the post-Chunk-12 storage shape;
+                # `roles` (Group.id list) is preserved through the
+                # Chunk 10 → 11.8 bake-in window for rollback safety.
+                # Chunk 11.8 Alembic B drops `roles` once cutover stable.
+                if grant.additional_metadata.get('role_tuples', None) is None:
+                    grant.additional_metadata['role_tuples'] = list()
+                from lingvodoc.permissions import role_tuple_for_group
+                # Inline helper to dedupe a role_tuple by triple (avoids
+                # comparing dicts; role_tuples are 3-element lists).
+                def _add_rt(rt):
+                    if rt is None:
+                        return
+                    if rt not in grant.additional_metadata['role_tuples']:
+                        grant.additional_metadata['role_tuples'].append(rt)
                 for admin in grant_admins:
                     perm_groups = DBSession.query(Group).filter_by(subject_client_id=cur_dict.client_id, subject_object_id=cur_dict.object_id).all()
                     for group in perm_groups:
                         if group.id not in grant.additional_metadata['roles']:
                             grant.additional_metadata['roles'].append(group.id)
+                        _add_rt(role_tuple_for_group(group))
                         # admin.groups.append(group) is Group.users.append(admin) via backref.
                         # add_user_to_group idempotent; guard dropped.
                         add_user_to_group(admin, group)
@@ -231,6 +270,7 @@ def accept_userrequest(request):
                     for group in perm_groups:
                         if group.id not in grant.additional_metadata['roles']:
                             grant.additional_metadata['roles'].append(group.id)
+                        _add_rt(role_tuple_for_group(group))
                         add_user_to_group(admin, group)
                 flag_modified(grant, 'additional_metadata')
                     # state_group.users.append(admin) # or only for some permissions?
