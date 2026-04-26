@@ -2387,33 +2387,10 @@ class UserRequest(IdMixin, Base, TableNameMixin, CreatedAtMixin, AdditionalMetad
 
 
 # Chunk 11.9: refactored into permissions.py as
-# acl_by_groups_{direct,keto,shadow,dispatch} quartet. Backwards-compat
-# shims kept here for any external callers (none found in workspace
-# grep but kept defensively); they delegate to the dispatch family
-# WITHOUT a request param — meaning the _keto branch sees request=None
-# and returns only Everyone-acls (anonymous-equivalent), which matches
-# the legacy direct behavior for callers without request access. The
-# real ACL flow goes through ACLMixin.__acl__ etc. (see Phase B
-# updates in models.py mixin classes below) which DO pass self.request.
-
-
-def acl_by_groups(object_id, client_id, subject):
-    """Backwards-compat shim. Delegates to acl_by_groups_dispatch with
-    request=None. Real ACL builders are in permissions.py per Chunk 11.9."""
-    from lingvodoc.permissions import acl_by_groups_dispatch
-    return acl_by_groups_dispatch(object_id, client_id, subject, None)
-
-
-def acl_by_groups_single_id(object_id, subject):
-    """Backwards-compat shim. Delegates to acl_by_groups_single_id_dispatch."""
-    from lingvodoc.permissions import acl_by_groups_single_id_dispatch
-    return acl_by_groups_single_id_dispatch(object_id, subject, None)
-
-
-def acl_by_subject_override(subject):
-    """Backwards-compat shim. Delegates to acl_by_subject_override_dispatch."""
-    from lingvodoc.permissions import acl_by_subject_override_dispatch
-    return acl_by_subject_override_dispatch(subject, None)
+# acl_by_groups_{direct,keto,shadow,dispatch} quartet. The Chunk 11.9
+# backwards-compat shims here were deleted in Chunk 12 alongside the
+# legacy `acl.check()` chain (their only live caller). The mixin classes
+# below route through permissions.acl_by_*_dispatch directly.
 
 
 class ACLMixin(object):

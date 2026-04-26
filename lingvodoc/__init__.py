@@ -33,8 +33,6 @@ from sqlalchemy import engine_from_config
 
 # Project imports.
 
-from .acl import groupfinder
-
 from .models import (
     DBSession,
     Base)
@@ -1019,8 +1017,13 @@ def main(global_config, **settings):
 
     # config.configure_celery('development_test.ini')
 
+    # Chunk 12: groupfinder removed. Pyramid permits callback=None; the
+    # principal set reduces to just the authenticated userid. Per Chunk 11.9
+    # audit, traversal-ACL via Pyramid is bypassed in favor of explicit
+    # dispatch calls (acl.check_dispatch / *.acl_by_*_dispatch through the
+    # mixin classes), so the principal set was already largely unused.
     authentication_policy = AuthTktAuthenticationPolicy(settings['secret'],
-                                                        hashalg='sha512', callback=groupfinder)
+                                                        hashalg='sha512', callback=None)
     authorization_policy = ACLAuthorizationPolicy()
     config.set_authentication_policy(authentication_policy)
     config.set_authorization_policy(authorization_policy)
