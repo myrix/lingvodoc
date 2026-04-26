@@ -1650,14 +1650,13 @@ class Query(graphene.ObjectType):
             return None
 
         # Chunk 9.3 Step 4: enumerate user's permissions via Keto, dedup
-        # by basegroup name. The legacy code used .first() per basegroup
-        # (non-deterministic since basegroup may have many Groups for
-        # different subject_ids); we dedup by base.name here for the same
-        # "any membership counts" semantics.
+        # by basegroup name. Chunk 12: BaseGroup table gone — the legacy
+        # rel_to_base = {(b.subject, b.action): b for b in DBSession.query(dbBaseGroup)...}
+        # is replaced with the static BASEGROUP_NAMES constant from
+        # permissions.py (same (subject, action) → name mapping the SQL
+        # table held).
         from lingvodoc import keto_client, permissions
-        rel_to_base = {
-            (b.subject, b.action): b
-            for b in DBSession.query(dbBaseGroup).all()}
+        from lingvodoc.permissions import BASEGROUP_NAMES
 
         seen = set()
         user_groups = []
@@ -1665,10 +1664,10 @@ class Query(graphene.ObjectType):
         for namespace, obj_relations in ns_obj_relations.items():
             for relations in obj_relations.values():
                 for relation in relations:
-                    base = rel_to_base.get((namespace, relation))
-                    if base is not None and base.id not in seen:
-                        seen.add(base.id)
-                        user_groups.append(base.name)
+                    name = BASEGROUP_NAMES.get((namespace, relation))
+                    if name is not None and name not in seen:
+                        seen.add(name)
+                        user_groups.append(name)
         return user_groups
 
     def resolve_select_tags_metadata(self, info):
@@ -2270,14 +2269,18 @@ class Query(graphene.ObjectType):
                 # available dictionaries
 
                 # Chunk 9.3 Step 4: enumerate user's permissions via Keto.
-                # We need to know which BaseGroups each tuple belongs to so
-                # we can split into the dictionary-default and perspective-default
-                # buckets the dispatch logic uses; build (namespace, action) →
-                # BaseGroup index up front.
+                # We need to know which (namespace, action) pairs are
+                # dictionary-default vs perspective-default so we can split
+                # the Keto-enumerated tuples into the dispatch logic's two
+                # buckets. Chunk 12: BaseGroup table gone — replace the
+                # `(subject, action) → BaseGroup` SQL lookup with set
+                # membership against the static DICTIONARY_DEFAULTS and
+                # PERSPECTIVE_DEFAULTS constants from permissions.py.
                 from lingvodoc import keto_client, permissions
-                rel_to_base = {
-                    (b.subject, b.action): b
-                    for b in DBSession.query(dbBaseGroup).all()}
+                from lingvodoc.permissions import (
+                    DICTIONARY_DEFAULTS, PERSPECTIVE_DEFAULTS, BASEGROUP_NAMES)
+                dict_defaults_set = set(DICTIONARY_DEFAULTS)
+                persp_defaults_set = set(PERSPECTIVE_DEFAULTS)
 
                 dictstemp_set = set()
                 group_tuples = []
@@ -2307,15 +2310,17 @@ class Query(graphene.ObjectType):
                                     continue
                         subject_id = (subject_client_id, subject_object_id)
                         for relation in relations:
-                            base = rel_to_base.get((namespace, relation))
-                            if base is None:
+                            pair = (namespace, relation)
+                            # Skip unknown pairs (not in any defaults); same
+                            # behavior as legacy `rel_to_base.get returns None`.
+                            if pair not in BASEGROUP_NAMES:
                                 continue
-                            if base.dictionary_default:
+                            if pair in dict_defaults_set:
                                 if subject_override:
                                     isadmin = True
                                     break
                                 dictstemp_set.add(subject_id)
-                            if base.perspective_default:
+                            if pair in persp_defaults_set:
                                 if subject_override:
                                     isadmin = True
                                     break
@@ -4159,10 +4164,15 @@ class Query(graphene.ObjectType):
         return userrequests_list
 
     def resolve_all_basegroups(self, info):  # tested
+        # Chunk 12: BaseGroup table gone — synthesize from BASEGROUP_NAMES
+        # via the same _BaseGroupRow shape gql_basegroup.AddUserToBasegroup uses.
+        from lingvodoc.permissions import BASEGROUP_NAMES
+        from lingvodoc.schema.gql_basegroup import _BaseGroupRow
         basegroups = list()
-        for basegroup_object in DBSession.query(dbBaseGroup).all():
-            basegroup = BaseGroup(id=basegroup_object.id)
-            basegroup.dbObject = basegroup_object
+        for (subject, action) in BASEGROUP_NAMES.keys():
+            row = _BaseGroupRow(subject, action)
+            basegroup = BaseGroup(id=row.id)
+            basegroup.dbObject = row
             basegroups.append(basegroup)
         return basegroups
 
