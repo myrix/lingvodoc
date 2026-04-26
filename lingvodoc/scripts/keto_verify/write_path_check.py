@@ -9,7 +9,20 @@ Verifies the Chunk 9 write-through is actually writing correctly, not
 just that pre-migrated data is consistent.
 
 Usage:
-    python -m lingvodoc.scripts.keto_verify.write_path_check <config.ini>
+    python -m lingvodoc.scripts.keto_verify.write_path_check <config.ini> \\
+        [--mode dual|keto]
+
+Modes:
+- dual (default): full check, SQL+Keto symmetry assumed (the historic
+  Chunk 9-11.5 SHADOW-mode era assertions).
+- keto: cutover-aware. Skips SQL-side write assertions that are
+  intentionally not satisfied under KETO_ENABLED=true (where
+  grant_dispatch routes to grant_keto and SQL stays stale by design).
+  See plans/2026_04_14_keto_permissions/cutover_rehearsal_protocol.md
+  "Note on Procedure G under KETO_ENABLED=true". Use this mode when
+  the target stack is in cutover (KETO_ENABLED=true) — the run still
+  exercises the Keto-side write path; the SQL-side assertions are
+  flipped from "must pass" to "must skip".
 
 Uses a dedicated test user (User.id=1, admin) + synthetic high-number
 subject_ids to avoid colliding with real grants. Cleans up after each
@@ -17,6 +30,7 @@ test by reverting the grant. Rolls back the transaction at end so no
 permanent state changes.
 """
 
+import argparse
 import logging
 import sys
 
@@ -25,13 +39,19 @@ import transaction
 
 
 def main():
-    if len(sys.argv) < 2:
-        sys.exit(
-            'Usage: python -m lingvodoc.scripts.keto_verify.write_path_check <config.ini>')
-    config_path = sys.argv[1]
+    parser = argparse.ArgumentParser(description='Procedure G — write-path verification')
+    parser.add_argument('config', help='Path to development.ini / production.ini')
+    parser.add_argument('--mode', choices=('dual', 'keto'), default='dual',
+                        help='Assertion polarity. dual = full SQL+Keto checks '
+                             '(SHADOW era). keto = skip SQL-side write asserts '
+                             'that are intentionally stale under KETO_ENABLED.')
+    args = parser.parse_args()
+    config_path = args.config
+    keto_mode = (args.mode == 'keto')
     pyramid_env = paster.bootstrap(config_path)
     paster.setup_logging(config_path)
     log = logging.getLogger('keto-verify-G')
+    log.info('[keto-verify-G] running in mode=%s', args.mode)
     request = pyramid_env['request']
 
     from lingvodoc import keto_client
@@ -87,6 +107,7 @@ def main():
 
     failed = 0
     passed = 0
+    skipped = 0
 
     def assert_(cond, label, detail=''):
         nonlocal failed, passed
@@ -96,6 +117,19 @@ def main():
         else:
             failed += 1
             log.error('[keto-verify-G] FAIL  %s  %s', label, detail)
+
+    def assert_dual_only(cond, label, detail=''):
+        """SQL-side write assertion that's only valid in dual-write mode.
+        Skipped when --mode keto since dispatch routes to grant_keto
+        which intentionally doesn't update SQL."""
+        nonlocal skipped
+        if keto_mode:
+            skipped += 1
+            log.info('[keto-verify-G] SKIP  %s  %s  (--mode keto: SQL '
+                     'write intentionally not exercised under KETO_ENABLED)',
+                     label, detail)
+            return
+        assert_(cond, label, detail)
 
     # ---- Test 1: grant_user_permission → SQL row + Keto tuple ----
     log.info('[keto-verify-G] Test 1: grant_user_permission on synthetic (%s, %s)',
@@ -111,8 +145,8 @@ def main():
         .filter_by(base_group_id=basegroup.id,
                    subject_client_id=synth_cid, subject_object_id=synth_oid)
         .first())
-    assert_(sql_group is not None, 'grant_user_permission: SQL Group row created')
-    assert_(sql_group is not None and user in sql_group.users,
+    assert_dual_only(sql_group is not None, 'grant_user_permission: SQL Group row created')
+    assert_dual_only(sql_group is not None and user in sql_group.users,
             'grant_user_permission: SQL user in group.users')
 
     # Check Keto side
@@ -232,7 +266,7 @@ def main():
                 (user_to_group_association.c.user_id == user.id) &
                 (user_to_group_association.c.group_id == bulk_group.id))
         ).rowcount
-        assert_(sql_count == 1,
+        assert_dual_only(sql_count == 1,
                 'grant_user_permissions_bulk: SQL row inserted',
                 f'rowcount={sql_count}')
 
@@ -266,7 +300,12 @@ def main():
     log.info('[keto-verify-G] rolling back SQL transaction (no permanent state changes).')
     transaction.abort()
 
-    log.info('[keto-verify-G] DONE: %d passed, %d failed', passed, failed)
+    if keto_mode and skipped > 0:
+        log.info('[keto-verify-G] DONE: %d passed, %d failed, %d SKIPPED '
+                 '(--mode keto: SQL-side write asserts intentionally skipped)',
+                 passed, failed, skipped)
+    else:
+        log.info('[keto-verify-G] DONE: %d passed, %d failed', passed, failed)
     return 0 if failed == 0 else 1
 
 

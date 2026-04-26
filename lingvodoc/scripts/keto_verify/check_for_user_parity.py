@@ -95,7 +95,18 @@ def main():
     parser.add_argument('--samples', type=int, default=10_000,
                         help='Number of iterations (default: 10000).')
     parser.add_argument('--seed', type=int, default=42)
+    parser.add_argument('--mode', choices=('dual', 'keto'), default='dual',
+                        help='Assertion polarity. dual = full parity '
+                             '(SHADOW era; any direct/keto disagreement = '
+                             'mismatch). keto = cutover-aware; '
+                             '`direct=False, keto=True` is EXPECTED (Keto '
+                             'has post-cutover grant SQL doesn\'t know about) '
+                             'and counted separately as keto_only_extra '
+                             'rather than as a mismatch. Only `direct=True, '
+                             'keto=False` (which would be a real bug) counts '
+                             'as mismatched in this mode.')
     args = parser.parse_args()
+    keto_mode = (args.mode == 'keto')
 
     paster.bootstrap(args.config_path)
     paster.setup_logging(args.config_path)
@@ -166,6 +177,7 @@ def main():
 
     ran = 0
     mismatched = 0
+    keto_only_extra = 0  # direct=False, keto=True under --mode keto (expected)
     raised = 0
 
     # Capture mismatches as (user_id, ns, action, subject_id, direct,
@@ -217,29 +229,51 @@ def main():
             continue
 
         if direct_answer != keto_answer:
-            mismatched += 1
-            mismatch_records.append(
-                (user.id, ns, action, subject_id, direct_answer, keto_answer))
-            if mismatched <= 20:
-                log.warning(
-                    '[keto-verify-I] MISMATCH: user=%s ns=%s action=%s subject_id=%r '
-                    'direct=%s keto=%s',
-                    user.id, ns, action, subject_id,
-                    direct_answer, keto_answer)
+            # Under --mode keto, the (direct=False, keto=True) direction is
+            # the EXPECTED cutover semantic — Keto has a post-cutover grant
+            # SQL doesn't know about (because dispatch routes new grants to
+            # Keto only). Count it separately so the bug-direction
+            # (direct=True, keto=False) stays surfaced.
+            if keto_mode and direct_answer is False and keto_answer is True:
+                keto_only_extra += 1
+                if keto_only_extra <= 5:
+                    log.info(
+                        '[keto-verify-I] keto-only-extra (EXPECTED under '
+                        '--mode keto): user=%s ns=%s action=%s subject_id=%r '
+                        'direct=False keto=True',
+                        user.id, ns, action, subject_id)
+            else:
+                mismatched += 1
+                mismatch_records.append(
+                    (user.id, ns, action, subject_id, direct_answer, keto_answer))
+                if mismatched <= 20:
+                    log.warning(
+                        '[keto-verify-I] MISMATCH: user=%s ns=%s action=%s subject_id=%r '
+                        'direct=%s keto=%s',
+                        user.id, ns, action, subject_id,
+                        direct_answer, keto_answer)
 
         ran += 1
 
         if ran % 1000 == 0:
+            extra = f' keto_only_extra={keto_only_extra}' if keto_mode else ''
             log.info(
-                '[keto-verify-I] progress: %d/%d (mismatched=%d raised=%d)',
-                ran, args.samples, mismatched, raised)
+                '[keto-verify-I] progress: %d/%d (mismatched=%d raised=%d%s)',
+                ran, args.samples, mismatched, raised, extra)
 
     # ---- Report ----
 
     log.info('[keto-verify-I] DONE')
-    log.info(
-        '[keto-verify-I] ran=%d mismatched=%d raised=%d samples-requested=%d',
-        ran, mismatched, raised, args.samples)
+    if keto_mode:
+        log.info(
+            '[keto-verify-I] mode=keto ran=%d mismatched=%d (bug-direction) '
+            'raised=%d keto_only_extra=%d (EXPECTED post-cutover) '
+            'samples-requested=%d',
+            ran, mismatched, raised, keto_only_extra, args.samples)
+    else:
+        log.info(
+            '[keto-verify-I] ran=%d mismatched=%d raised=%d samples-requested=%d',
+            ran, mismatched, raised, args.samples)
 
     if mismatched:
         log.warning('[keto-verify-I] first %d mismatches:', min(20, mismatched))
