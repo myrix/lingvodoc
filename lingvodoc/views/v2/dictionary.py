@@ -883,18 +883,17 @@ def edit_dictionary_roles(request):  # tested & in docs
 
                     userlogged = DBSession.query(User).filter_by(id=client.user_id).first()
 
-                    permitted = False
-                    if userlogged.is_active and userlogged in group.users:
-                        permitted = True
-                    if userlogged.is_active and not permitted:
-                        for org in userlogged.organizations:
-                            if org in group.organizations:
-                                permitted = True
-                                break
-                    if userlogged.is_active and not permitted:
-                        override_group = DBSession.query(Group).filter_by(base_group_id=base.id, subject_override=True).first()
-                        if userlogged in override_group.users:
-                            permitted = True
+                    # Chunk 11.7 amendment 2026-04-26: route through dispatch (was
+                    # 3-branch hand-rolled SQL: `userlogged in group.users` (specific),
+                    # `userlogged.organizations × group.organizations` (org-derived,
+                    # vacuous in production per Open Q2), `userlogged in
+                    # override_group.users` (wildcard); under KETO_ENABLED all 3
+                    # would return stale SQL and falsely deny role-mgmt). Dispatch
+                    # collapses specific + wildcard via batch_check; org-derived
+                    # path dropped (would need separate refactor if/when revived).
+                    from lingvodoc import acl as _acl
+                    permitted = bool(userlogged.is_active and _acl.check_dispatch_for_user(
+                        userlogged, base.action, base.subject, (client_id, object_id)))
 
                     if permitted:
                         users = roles_users[role_name]
@@ -924,18 +923,17 @@ def edit_dictionary_roles(request):  # tested & in docs
 
                     userlogged = DBSession.query(User).filter_by(id=client.user_id).first()
 
-                    permitted = False
-                    if userlogged.is_active and userlogged in group.users:
-                        permitted = True
-                    if userlogged.is_active and not permitted:
-                        for org in userlogged.organizations:
-                            if org in group.organizations:
-                                permitted = True
-                                break
-                    if userlogged.is_active and not permitted:
-                        override_group = DBSession.query(Group).filter_by(base_group_id=base.id, subject_override=True).first()
-                        if userlogged in override_group.users:
-                            permitted = True
+                    # Chunk 11.7 amendment 2026-04-26: route through dispatch (was
+                    # 3-branch hand-rolled SQL: `userlogged in group.users` (specific),
+                    # `userlogged.organizations × group.organizations` (org-derived,
+                    # vacuous in production per Open Q2), `userlogged in
+                    # override_group.users` (wildcard); under KETO_ENABLED all 3
+                    # would return stale SQL and falsely deny role-mgmt). Dispatch
+                    # collapses specific + wildcard via batch_check; org-derived
+                    # path dropped (would need separate refactor if/when revived).
+                    from lingvodoc import acl as _acl
+                    permitted = bool(userlogged.is_active and _acl.check_dispatch_for_user(
+                        userlogged, base.action, base.subject, (client_id, object_id)))
 
                     if permitted:
                         orgs = roles_organizations[role_name]
@@ -991,18 +989,17 @@ def delete_dictionary_roles(request):  # & in docs
 
                     userlogged = DBSession.query(User).filter_by(id=client.user_id).first()
 
-                    permitted = False
-                    if userlogged.is_active and userlogged in group.users:
-                        permitted = True
-                    if userlogged.is_active and not permitted:
-                        for org in userlogged.organizations:
-                            if org in group.organizations:
-                                permitted = True
-                                break
-                    if userlogged.is_active and not permitted:
-                        override_group = DBSession.query(Group).filter_by(base_group_id=base.id, subject_override=True).first()
-                        if userlogged in override_group.users:
-                            permitted = True
+                    # Chunk 11.7 amendment 2026-04-26: route through dispatch (was
+                    # 3-branch hand-rolled SQL: `userlogged in group.users` (specific),
+                    # `userlogged.organizations × group.organizations` (org-derived,
+                    # vacuous in production per Open Q2), `userlogged in
+                    # override_group.users` (wildcard); under KETO_ENABLED all 3
+                    # would return stale SQL and falsely deny role-mgmt). Dispatch
+                    # collapses specific + wildcard via batch_check; org-derived
+                    # path dropped (would need separate refactor if/when revived).
+                    from lingvodoc import acl as _acl
+                    permitted = bool(userlogged.is_active and _acl.check_dispatch_for_user(
+                        userlogged, base.action, base.subject, (client_id, object_id)))
 
                     if permitted:
                         users = roles_users[role_name]
@@ -1037,18 +1034,17 @@ def delete_dictionary_roles(request):  # & in docs
 
                     userlogged = DBSession.query(User).filter_by(id=client.user_id).first()
 
-                    permitted = False
-                    if userlogged.is_active and userlogged in group.users:
-                        permitted = True
-                    if userlogged.is_active and not permitted:
-                        for org in userlogged.organizations:
-                            if org in group.organizations:
-                                permitted = True
-                                break
-                    if userlogged.is_active and not permitted:
-                        override_group = DBSession.query(Group).filter_by(base_group_id=base.id, subject_override=True).first()
-                        if userlogged in override_group.users:
-                            permitted = True
+                    # Chunk 11.7 amendment 2026-04-26: route through dispatch (was
+                    # 3-branch hand-rolled SQL: `userlogged in group.users` (specific),
+                    # `userlogged.organizations × group.organizations` (org-derived,
+                    # vacuous in production per Open Q2), `userlogged in
+                    # override_group.users` (wildcard); under KETO_ENABLED all 3
+                    # would return stale SQL and falsely deny role-mgmt). Dispatch
+                    # collapses specific + wildcard via batch_check; org-derived
+                    # path dropped (would need separate refactor if/when revived).
+                    from lingvodoc import acl as _acl
+                    permitted = bool(userlogged.is_active and _acl.check_dispatch_for_user(
+                        userlogged, base.action, base.subject, (client_id, object_id)))
 
                     if permitted:
                         orgs = roles_organizations[role_name]
