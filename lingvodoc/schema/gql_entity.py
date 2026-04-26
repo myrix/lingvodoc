@@ -319,55 +319,19 @@ class CreateEntity(graphene.Mutation):
 
         elif user_id is not None:
 
-            # Not just calling acl.check_direct because ours is much more specific case.
-
-            user = context.user
-
-            if (create_flag := user.is_active):
-
-                group_query = (
-
-                    DBSession
-
-                        .query(literal(1))
-
-                        .filter(
-                            dbBaseGroup.subject == 'lexical_entries_and_entities',
-                            dbBaseGroup.action == 'create',
-                            dbGroup.base_group_id == dbBaseGroup.id,
-                            or_(dbGroup.subject_override,
-                                dbGroup.subject_id == perspective_id),
-                            user_to_group_association.c.user_id == user_id,
-                            user_to_group_association.c.group_id == dbGroup.id))
-
-                create_flag = (
-
-                    DBSession
-                        .query(group_query.exists())
-                        .scalar())
-
-                #
-                # NOTE: tests show that exists is faster than the current limit-count-based way from acl.py,
-                # which is like this:
-                #
-                # create_flag = (
-                #
-                #     DBSession
-                #
-                #         .query(user_to_group_association)
-                #
-                #         .filter(
-                #             dbBaseGroup.subject == 'lexical_entries_and_entities',
-                #             dbBaseGroup.action == 'create',
-                #             dbGroup.base_group_id == dbBaseGroup.id,
-                #             or_(dbGroup.subject_override,
-                #                 dbGroup.subject_id == perspective_id),
-                #             user_to_group_association.c.user_id == user_id,
-                #             user_to_group_association.c.group_id == dbGroup.id)
-                #
-                #         .limit(1)
-                #         .count())
-                #
+            # Chunk 11.7 amendment 2026-04-26: routes through
+            # acl.check_dispatch_for_user (was hand-rolled SQL on
+            # BaseGroup × Group × user_to_group_association that bypassed
+            # dispatch — fine under SHADOW_MODE since _shadow writes both
+            # SQL and Keto, but under KETO_ENABLED writes go to Keto only,
+            # SQL grants don't materialise, hand-rolled SQL returned 0,
+            # create_flag became False, accepted stayed False, FE markup
+            # file-list filtered out unaccepted entity → upload-link xpath
+            # timeout in test_parser_* + test_eaf_corpus_conversion families).
+            from lingvodoc import acl
+            create_flag = acl.check_dispatch_for_user(
+                context.user, 'create', 'lexical_entries_and_entities',
+                perspective_id)
 
         else:
 
