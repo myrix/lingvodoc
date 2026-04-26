@@ -1228,19 +1228,54 @@ def dictionaries_list(request):  # TODO: test
         dictstemp = []
         group_tuples = []
         isadmin = False
-        for group in user.groups: # todo: LOOK AT ME this is really bad. rewrite me from group point of view
-            if group.parent.dictionary_default:
-                if group.subject_override:
-                    isadmin = True
-                    break
-                dcttmp = (group.subject_client_id, group.subject_object_id)
-                if dcttmp not in dictstemp:
-                    dictstemp += [dcttmp]
-            if group.parent.perspective_default:
-                if group.subject_override:
-                    isadmin = True
-                    break
-            group_tuples.append((group.subject_client_id, group.subject_object_id))
+        # Chunk 11.7 amendment 2026-04-26: route through dispatch (was
+        # `for group in user.groups:` SQL ORM walk on
+        # user_to_group_association → Group → BaseGroup; under KETO_ENABLED
+        # that returns stale data because Keto-only grants don't appear in
+        # SQL. Same shape as the query.py:2238 LOOK AT ME site migrated in
+        # Chunk 9.3 Phase 4a; this site was a parallel miss.
+        from lingvodoc import permissions as _perms
+        user_perms = _perms.list_permissions_of_user_dispatch(user.id)
+        # Two-pass: (1) check for wildcard admin grants on any default
+        # basegroup pair (matches `if group.subject_override and
+        # group.parent.{dictionary,perspective}_default`); (2) collect
+        # specific-object grants on dictionary_default basegroup pairs
+        # for the dictstemp list (matches the per-group dict tuple).
+        wildcard_default_pairs = set(_perms.DICTIONARY_DEFAULTS) | set(_perms.PERSPECTIVE_DEFAULTS)
+        for ns, action in wildcard_default_pairs:
+            if action in user_perms.get(ns, {}).get('__all__', ()):
+                isadmin = True
+                break
+        if not isadmin:
+            # Specific dictionary-default grants → dict tuples.
+            for ns, action in _perms.DICTIONARY_DEFAULTS:
+                for obj_str, actions in user_perms.get(ns, {}).items():
+                    if obj_str == '__all__' or '_' not in obj_str:
+                        continue
+                    if action in actions:
+                        cid_str, oid_str = obj_str.split('_', 1)
+                        try:
+                            dcttmp = (int(cid_str), int(oid_str))
+                        except ValueError:
+                            continue
+                        if dcttmp not in dictstemp:
+                            dictstemp.append(dcttmp)
+            # All specific subject_ids the user has any grant on → fed
+            # into perspective lookup downstream (matches the original
+            # per-group `group_tuples.append(...)` for ALL groups).
+            seen_subjects = set()
+            for ns_data in user_perms.values():
+                for obj_str in ns_data.keys():
+                    if obj_str == '__all__' or '_' not in obj_str:
+                        continue
+                    cid_str, oid_str = obj_str.split('_', 1)
+                    try:
+                        st = (int(cid_str), int(oid_str))
+                    except ValueError:
+                        continue
+                    if st not in seen_subjects:
+                        seen_subjects.add(st)
+                        group_tuples.append(st)
 
         list_remainder = group_tuples[:1000]
         group_tuples = group_tuples[1000:]

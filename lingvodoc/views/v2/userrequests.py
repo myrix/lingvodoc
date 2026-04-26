@@ -377,16 +377,18 @@ def get_grant_permission(request):
             request.response.status = HTTPBadRequest.code
             return {'error': 'request already exists'}
 
-        grantadmins = list()
-        # groups = DBSession.query(Group).filter_by(parent=parentbase, subject_override = True).all()
-
-        group = DBSession.query(Group).join(BaseGroup).filter(BaseGroup.subject == 'grant',
-                                                              Group.subject_override == True,
-                                                              BaseGroup.action == 'approve').one()
-
-        for user in group.users:
-            if user not in grantadmins:
-                grantadmins.append(user)
+        # Chunk 11.7 amendment 2026-04-26: route through dispatch (was
+        # `DBSession.query(Group).join(BaseGroup).filter(... subject_override
+        # ...).one()` then `for user in group.users` SQL ORM walk; under
+        # KETO_ENABLED that returns stale data — admins added via
+        # AddUserToBasegroup post-cutover wouldn't appear in the SQL backref).
+        from lingvodoc.permissions import list_permissions_on_object_dispatch as _lpo
+        keto_data = _lpo('grant', '__all__')
+        grantadmin_ids = [uid for uid, actions in keto_data.items()
+                          if 'approve' in actions]
+        grantadmins = (
+            DBSession.query(User).filter(User.id.in_(grantadmin_ids)).all()
+            if grantadmin_ids else [])
 
         if not grantadmins:
             request.response.status = HTTPBadRequest.code
@@ -550,16 +552,16 @@ def administrate_org(request):
             request.response.status = HTTPBadRequest.code
             return {'error': 'request already exists'}
 
-        orgadmins = list()
-        # groups = DBSession.query(Group).filter_by(parent=parentbase, subject_override = True).all()
-
-        group = DBSession.query(Group).join(BaseGroup).filter(BaseGroup.subject == 'organization',
-                                                              Group.subject_override == True,
-                                                              BaseGroup.action == 'approve').one()
-
-        for user in group.users:
-            if user not in orgadmins:
-                orgadmins.append(user)
+        # Chunk 11.7 amendment 2026-04-26: route through dispatch (same
+        # bypass shape as the `grant#approve` admin lookup above ~line 380;
+        # under KETO_ENABLED `group.users` SQL backref returns stale data).
+        from lingvodoc.permissions import list_permissions_on_object_dispatch as _lpo
+        keto_data = _lpo('organization', '__all__')
+        orgadmin_ids = [uid for uid, actions in keto_data.items()
+                        if 'approve' in actions]
+        orgadmins = (
+            DBSession.query(User).filter(User.id.in_(orgadmin_ids)).all()
+            if orgadmin_ids else [])
         if not orgadmins:
             request.response.status = HTTPBadRequest.code
             return {'error': 'no administrators'}
