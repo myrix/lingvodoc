@@ -2,7 +2,7 @@
 One-shot migration of lingvodoc's SQL permission data into Ory Keto.
 
 Reads BaseGroup × Group × user_to_group_association (and
-user_to_organization_association) from the main DB and populates Keto
+grants only) from the main DB and populates Keto
 with the equivalent relation tuples per plan.md Chunk 1's encoding.
 
 Run once per environment as part of the cutover from the old permission
@@ -117,7 +117,6 @@ def main():
         DBSession,
         Group,
         user_to_group_association,
-        user_to_organization_association,
     )
     # Chunk 9.5 — this script LEGITIMATELY reads legacy permission tables
     # as the migration source. Opt out of poison_log so its expected
@@ -187,22 +186,13 @@ def main():
 
     log.info(f'user_to_group grants done: {total} tuples')
 
-    # -------- Organization membership: user_to_organization --------
-
-    org_query = (
-        DBSession
-        .query(
-            user_to_organization_association.c.organization_id,
-            user_to_organization_association.c.user_id))
-
-    org_batch = []
-    for org_id, user_id in org_query:
-        org_batch.append(('organization', str(org_id), 'members', user_id))
-    if org_batch:
-        flush(org_batch, keto_client, args.dry_run)
-        log.info(f'user_to_organization grants: {len(org_batch)} tuples (organization#members)')
-    else:
-        log.info('user_to_organization: 0 rows')
+    # -------- Organization membership: SQL-only (decision 2026-04-26) --------
+    # `user_to_organization_association` is NOT migrated to Keto. See
+    # rationale.md "Org-membership: revert to SQL — discussion 2026-04-26".
+    # Org membership stays in SQL parallel to grant.additional_metadata['owners'].
+    # The original organization#members Keto relation has been removed from
+    # namespaces.ts; pre-existing tuples (if any) should be cleaned up via
+    # operator delete.
 
     # -------- Verification --------
 
@@ -210,20 +200,17 @@ def main():
         log.info('--- dry-run summary ---')
         for ns, n in sorted(per_ns_count.items()):
             log.info(f'  {ns}: {n}')
-        log.info(f'  (org membership: {len(org_batch)})')
         return 0
 
     log.info('verifying tuple counts per namespace...')
     mismatches = []
     for ns, sql_count in per_ns_count.items():
         keto_count = keto_namespace_tuple_count(keto_client, ns)
-        # For 'organization' namespace add the org-membership tuples we wrote.
-        expected = sql_count + (len(org_batch) if ns == 'organization' else 0)
-        if keto_count != expected:
-            mismatches.append((ns, expected, keto_count))
-            log.error(f'  {ns}: SQL expects {expected}, Keto has {keto_count}')
+        if keto_count != sql_count:
+            mismatches.append((ns, sql_count, keto_count))
+            log.error(f'  {ns}: SQL expects {sql_count}, Keto has {keto_count}')
         else:
-            log.info(f'  {ns}: {expected} (match)')
+            log.info(f'  {ns}: {sql_count} (match)')
     if mismatches:
         sys.exit(f'{len(mismatches)} namespace(s) failed count verification; see above.')
 

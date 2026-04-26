@@ -98,6 +98,10 @@ def create_organization(request):  # TODO: test
         # which is just ('organization', 'edit') — the REST asymmetry
         # pre-dates this refactor and is preserved as-is.)
         from lingvodoc.permissions import grant_default_permissions
+        # ('organization', 'members') removed 2026-04-26: org membership
+        # is SQL-only post-revert decision (rationale.md "Org-membership:
+        # revert to SQL"); also was a no-op under any mode since no
+        # BaseGroup exists for (subject='organization', action='members').
         grant_default_permissions(
             users=[user],
             subject_id=organization.id,
@@ -105,7 +109,6 @@ def create_organization(request):  # TODO: test
                 ('organization', 'approve'),
                 ('organization', 'create'),
                 ('organization', 'edit'),
-                ('organization', 'members'),
             ),
         )
         request.response.status = HTTPOk.code

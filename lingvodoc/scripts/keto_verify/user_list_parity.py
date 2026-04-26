@@ -44,7 +44,6 @@ def main():
         Group,
         User,
         user_to_group_association,
-        user_to_organization_association,
     )
     # Chunk 9.5 — opt out of poison_log: this procedure LEGITIMATELY reads
     # legacy tables as the SQL-side of parity check. No-op if poison_log
@@ -82,17 +81,11 @@ def main():
                 continue
             result[subj][obj].add(action)
 
-        # Also include user_to_organization_association — these mirror to
-        # `organization:<org_id>#members@User:<user_id>` Keto tuples (per
-        # migrate_to_keto's "+ 1 from org membership" handling). Walking
-        # only user_to_group_association would miss these and produce
-        # spurious divergences for the rare users with org memberships.
-        org_rows = (
-            DBSession.query(user_to_organization_association.c.organization_id)
-            .filter(user_to_organization_association.c.user_id == user_id)
-            .all())
-        for (org_id,) in org_rows:
-            result['organization'][str(org_id)].add('members')
+        # Per decision 2026-04-26 (rationale.md "Org-membership: revert
+        # to SQL"), `user_to_organization_association` is NOT mirrored to
+        # Keto. Excluded from this parity walk so SQL-side count matches
+        # Keto-side count for the post-revert equivalence. Sites that need
+        # org membership use organization.users (SQL) directly.
 
         return {ns: {obj: sorted(a) for obj, a in objs.items()} for ns, objs in result.items()}
 

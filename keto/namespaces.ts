@@ -18,16 +18,18 @@
 //
 // Subjects in tuples:
 //   - Users:        `User:5`  where 5 is public.user.id
-//   - Org members:  `organization:7#members`  (subject-set, future use)
 //
-// Organization-mediated grants (currently unused):
-//   The `organization_to_group_association` table has 0 rows in production —
-//   organizations are effectively unused for permission grants. The
-//   `organization` namespace below declares a `members` relation for future
-//   use. If org-mediated grants are re-enabled, update each resource
-//   namespace's relation types from `User[]` to
-//   `(User | SubjectSet<organization, "members">)[]` so subject-set tuples
-//   like `dictionary:393_4#edit@organization:7#members` become valid.
+// Organization-mediated grants (decision 2026-04-26: SQL-only):
+//   `organization_to_group_association` had 0 rows in production
+//   (organizations were effectively unused for permission derivation).
+//   The original Chunk 3 OPL design declared an `organization#members`
+//   relation for a future subject-set use case (e.g., `dictionary:X#editor
+//   = organization:Y#members`). After the cutover-rehearsal-driven 2026-04-26
+//   discussion (rationale.md "Org-membership: revert to SQL"), org
+//   membership reverted to SQL-only — `user_to_organization_association`
+//   stays in SQL, parallel to `grant.additional_metadata['owners']`. The
+//   `members` relation removed below; if a subject-set use case becomes
+//   real later, the user/org/group architecture deserves a fresh pass.
 
 import { Namespace } from "@ory/permission-namespace-types"
 
@@ -36,15 +38,15 @@ import { Namespace } from "@ory/permission-namespace-types"
 // from public.user.
 class User implements Namespace {}
 
-// Organizations — dual role: permission targets (approve/create/edit from
-// BaseGroup.subject='organization') AND subject-set sources for group
-// membership (members relation, referenced by future org-mediated grants).
+// Organizations — permission targets only (approve/create/edit from
+// BaseGroup.subject='organization'). Membership lives SQL-side per
+// `user_to_organization_association` and is NOT mirrored to Keto (decision
+// 2026-04-26).
 class organization implements Namespace {
   related: {
     approve: User[]
     create: User[]
     edit: User[]
-    members: User[]
   }
 }
 

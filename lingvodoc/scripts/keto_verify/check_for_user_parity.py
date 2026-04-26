@@ -57,7 +57,8 @@ NAMESPACE_ACTIONS = [
     ('organization', 'approve'),
     ('organization', 'create'),
     ('organization', 'edit'),
-    ('organization', 'members'),
+    # ('organization', 'members') removed 2026-04-26 — org membership is
+    # SQL-only post-revert (rationale.md "Org-membership: revert to SQL").
     ('perspective', 'create'),
     ('perspective', 'delete'),
     ('perspective', 'edit'),

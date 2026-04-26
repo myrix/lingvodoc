@@ -23,8 +23,8 @@ Design intent (preserves call-site behavior of legacy direct ORM):
 - `revoke_user_permission`: inverse of grant_user_permission. No-op if
   the grant doesn't exist (idempotent).
 - `add_user_to_organization` / `remove_user_from_organization`:
-  organization membership ops; Keto mirror uses the `organization`
-  namespace with `members` relation.
+  organization membership ops; SQL-only, no Keto mirror (decision
+  2026-04-26: rationale.md "Org-membership: revert to SQL").
 
 NOT in scope here:
 - Permission CHECKS (acl.py — `check_direct`, `check_keto`)
@@ -445,67 +445,34 @@ def revoke_dispatch(user, basegroup, subject_id=None, subject_override=False):
 
 
 # ---------------------------------------------------------------------
-# Org membership — special case: organization#members relation
-# SQL side uses organization.users M2M directly (not via Group)
+# Org membership — SQL-only by decision 2026-04-26 (see rationale.md
+# "Org-membership: revert to SQL — discussion 2026-04-26").
+# user_to_organization_association stays in SQL like grant.owners; not
+# mirrored to Keto. The original organization#members Keto relation
+# (declared in Chunk 3 OPL design for future subject-set rules) was
+# never wired to actual permission derivation, so the migration is
+# inverted: org membership is treated as a SQL-resident "is member of"
+# flag, not a Keto principal-container relation.
 # ---------------------------------------------------------------------
 
 
-def add_user_to_organization_direct(user, organization):
-    """SQL-side org membership add: append user to organization.users,
-    idempotent."""
+def add_user_to_organization(user, organization):
+    """Add user to organization.users (SQL M2M append, idempotent).
+
+    No Keto write — see decision 2026-04-26 in rationale.md. Org
+    membership is SQL-only, parallel to grant.additional_metadata['owners'].
+    """
     if user not in organization.users:
         organization.users.append(user)
 
 
-def add_user_to_organization_keto(user, organization):
-    """Keto-side org membership add: write the organization#members tuple."""
-    _keto_write_tuples_safe([
-        ('organization', str(organization.id), 'members', user.id)
-    ])
+def remove_user_from_organization(user, organization):
+    """Remove user from organization.users (SQL M2M remove, idempotent).
 
-
-def add_user_to_organization_shadow(user, organization):
-    """Run both legs."""
-    add_user_to_organization_direct(user, organization)
-    add_user_to_organization_keto(user, organization)
-
-
-def add_user_to_organization_dispatch(user, organization):
-    """Flag-controlled dispatcher."""
-    from lingvodoc import acl
-    if acl.KETO_ENABLED:
-        return add_user_to_organization_keto(user, organization)
-    if acl.SHADOW_MODE:
-        return add_user_to_organization_shadow(user, organization)
-    return add_user_to_organization_direct(user, organization)
-
-
-def remove_user_from_organization_direct(user, organization):
-    """SQL-side org membership remove: no-op if not a member."""
+    No Keto delete — see add_user_to_organization above.
+    """
     if user in organization.users:
         organization.users.remove(user)
-
-
-def remove_user_from_organization_keto(user, organization):
-    """Keto-side org membership remove."""
-    _keto_delete_tuple_safe(
-        'organization', str(organization.id), 'members', user.id)
-
-
-def remove_user_from_organization_shadow(user, organization):
-    """Run both legs."""
-    remove_user_from_organization_direct(user, organization)
-    remove_user_from_organization_keto(user, organization)
-
-
-def remove_user_from_organization_dispatch(user, organization):
-    """Flag-controlled dispatcher."""
-    from lingvodoc import acl
-    if acl.KETO_ENABLED:
-        return remove_user_from_organization_keto(user, organization)
-    if acl.SHADOW_MODE:
-        return remove_user_from_organization_shadow(user, organization)
-    return remove_user_from_organization_direct(user, organization)
 
 
 # ---------------------------------------------------------------------
@@ -550,14 +517,9 @@ def revoke_user_permission(
     return revoke_dispatch(user, basegroup, subject_id, subject_override)
 
 
-def add_user_to_organization(user, organization):
-    """Alias: delegates to add_user_to_organization_dispatch."""
-    return add_user_to_organization_dispatch(user, organization)
-
-
-def remove_user_from_organization(user, organization):
-    """Alias: delegates to remove_user_from_organization_dispatch."""
-    return remove_user_from_organization_dispatch(user, organization)
+# add_user_to_organization / remove_user_from_organization are defined
+# directly above (lines ~456-485) as SQL-only operations. No dispatch
+# quartet — see decision 2026-04-26 in rationale.md.
 
 
 # ---------------------------------------------------------------------
@@ -663,18 +625,21 @@ def list_permissions_on_object_dispatch(namespace, obj):
 
 def list_permissions_of_user_direct(user_id):
     """ORM-based enumeration: return {namespace: {object: [action, ...]}}
-    for all grants held by user_id.
+    for all grants held by user_id (BaseGroup-derived only).
 
-    Includes user_to_group_association grants + user_to_organization
-    membership (the latter as `{'organization': {'<org_id>': ['members']}}`).
-    Matches `keto_verify/user_list_parity.py:list_direct_for_user` shape.
+    Per decision 2026-04-26 (rationale.md "Org-membership: revert to
+    SQL"), `user_to_organization_association` membership is NOT included
+    here — org membership lives SQL-only and isn't represented in the
+    Keto enumeration either, so excluding it from _direct preserves
+    dispatch parity with _keto. Sites that need org membership use
+    `organization.users` (SQL ORM) directly; this function returns only
+    the BaseGroup-derived permission grants that have a Keto mirror.
     """
     from collections import defaultdict
-    from lingvodoc.models import user_to_organization_association
 
     result = defaultdict(lambda: defaultdict(set))
 
-    # user_to_group_association grants
+    # user_to_group_association grants (BaseGroup-derived)
     rows = (
         DBSession.query(
             BaseGroup.subject, BaseGroup.action,
@@ -694,14 +659,6 @@ def list_permissions_of_user_direct(user_id):
         else:
             continue
         result[subj][obj].add(action)
-
-    # user_to_organization_association membership → organization#members
-    org_rows = (
-        DBSession.query(user_to_organization_association.c.organization_id)
-        .filter(user_to_organization_association.c.user_id == user_id)
-        .all())
-    for (org_id,) in org_rows:
-        result['organization'][str(org_id)].add('members')
 
     return {
         ns: {obj: sorted(actions) for obj, actions in objs.items()}

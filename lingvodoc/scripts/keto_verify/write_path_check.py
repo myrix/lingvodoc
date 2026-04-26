@@ -162,8 +162,10 @@ def main():
         assert_(user in org.users,
                 'add_user_to_organization: SQL user in org.users',
                 f'(was_already_member={was_member})')
-        keto_result = keto_client.check('organization', str(org.id), 'members', user.id)
-        assert_(keto_result, 'add_user_to_organization: Keto members check True')
+        # Per decision 2026-04-26 (rationale.md "Org-membership: revert to
+        # SQL"), org membership is SQL-only — no Keto mirror. The previous
+        # `keto_client.check('organization', ..., 'members', ...)` assertion
+        # is gone because the relation no longer exists in the OPL.
 
         # If user was already a member, clean up: don't remove, they were there
         # before the test. If newly added, remove.
@@ -173,9 +175,6 @@ def main():
             DBSession.flush()
             assert_(user not in org.users,
                     'remove_user_from_organization: SQL user gone from org.users')
-            keto_result = keto_client.check('organization', str(org.id), 'members', user.id)
-            assert_(not keto_result,
-                    'remove_user_from_organization: Keto members check False')
 
     # ---- Test 5: grant_user_permissions_bulk → SQL bulk-insert + Keto mirror ----
     # The bulk variant is called from views/v2/sync.py:285 (the one

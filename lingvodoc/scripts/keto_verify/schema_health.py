@@ -25,7 +25,7 @@ import pyramid.paster as paster
 # round-trip. Synthetic tuple uses a high random subject_id to avoid
 # colliding with real grants.
 NAMESPACE_RELATIONS = {
-    'organization':                 ['approve', 'create', 'edit', 'members'],
+    'organization':                 ['approve', 'create', 'edit'],
     'dictionary':                   ['create', 'delete', 'edit'],
     'perspective':                  ['create', 'delete', 'edit'],
     'dictionary_role':              ['create', 'delete', 'view'],
