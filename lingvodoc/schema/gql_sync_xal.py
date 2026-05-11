@@ -13,7 +13,7 @@ import psutil
 import transaction
 import tracemalloc
 import objgraph
-from sqlalchemy import func, tuple_
+from sqlalchemy import func, tuple_, bindparam
 from sqlalchemy.dialects.postgresql import insert
 from itertools import zip_longest, starmap
 from lingvodoc.schema.gql_holders import ResponseError
@@ -397,6 +397,47 @@ def _xal_leak_log_rss(stage, perspective_id, sync_point, rss_kb):
         pass
 
 
+# --- xal-leak query-reuse cache ---
+# Per (model, suff, action) combination, build the parameterized Query
+# objects once and cache. The expression tree (BindParameter,
+# _CompileLabel, etc.) is built ONCE per cache entry; only the param
+# VALUES change per call via Query.params(). Eliminates the per-call
+# query-construction churn that the no-CTE refactor's residual leak
+# came from. Strip before merging upstream.
+_xal_leak_query_cache = {}
+
+def _xal_leak_get_query(model, suff, action):
+    """Return (q_changed, q_relatives) for this (model, suff, action) combo.
+
+    q_changed: filtered by FK + sync_point (param :_xal_sync_point)
+    q_relatives: filtered by FK only
+
+    Both expect params: _xal_cid, _xal_oid (and _xal_sync_point for q_changed).
+    """
+    key = (model.__name__, suff, action)
+    if key in _xal_leak_query_cache:
+        return _xal_leak_query_cache[key]
+
+    cid_col = getattr(model, f'{suff}client_id')
+    oid_col = getattr(model, f'{suff}object_id')
+
+    base_filters = [
+        cid_col == bindparam('_xal_cid'),
+        oid_col == bindparam('_xal_oid'),
+    ]
+    if action == 'create':
+        md_col = getattr(model, 'marked_for_deletion', None)
+        if md_col is not None:
+            base_filters.append(md_col == False)
+
+    q_relatives = DBSession.query(model).filter(*base_filters)
+    q_changed = q_relatives.filter(
+        bindparam('_xal_sync_point') < func.date_part('EPOCH', model.updated_at))
+
+    _xal_leak_query_cache[key] = (q_changed, q_relatives)
+    return q_changed, q_relatives
+
+
 def _xal_leak_diagnose():
     """Dump diagnostic info about retained SQLAlchemy objects after a ListChanges call.
 
@@ -671,37 +712,31 @@ def ListChanges(info, perspective_id, remote, sync_between, action, debug_flag=F
                 return []
             id_pool.add(pool_item)
 
-            dbFilter = [
-                getattr(model, f'{suff}client_id') == coid[0],
-                getattr(model, f'{suff}object_id') == coid[1]
-            ] + ([
-                getattr(model, 'marked_for_deletion', False) == False
-            ] if action == 'create' else [])
-
             # xal-leak fix: was previously building a CTE on (model, dbFilter)
             # then running two queries against the CTE — one filtered by
             # sync_point (changed_objects), one unfiltered (relatives). The
             # CTE construct was created fresh per recursion node and never
             # GC-released because each .cte() registers DDL events in
             # sqlalchemy.event.registry._key_to_collection, which holds
-            # strong refs.  Equivalent semantics without CTE: two direct
-            # queries on the model with the same filter.
+            # strong refs.  First fix: drop the CTE (62% RSS reduction).
+            # Second fix (this code): cache the parameterized Query objects
+            # per (model, suff, action) combo so the SQL expression tree
+            # (BindParameter, _CompileLabel, etc.) is built once and reused
+            # across recursion nodes — only the param VALUES change per call.
 
-            # Getting related objects which are updated
-            # after 'sync_point' date
+            q_changed, q_relatives = _xal_leak_get_query(model, suff, action)
+
             changed_objects = (
-                DBSession
-                    .query(model)
-                    .filter(*dbFilter)
-                    .filter(local_result['sync_point']
-                            < func.date_part('EPOCH', model.updated_at))
+                q_changed
+                    .params(
+                        _xal_cid=coid[0],
+                        _xal_oid=coid[1],
+                        _xal_sync_point=local_result['sync_point'])
                     .all())
 
-            # Getting all related objects to get next relations
             relatives = (
-                DBSession
-                    .query(model)
-                    .filter(*dbFilter)
+                q_relatives
+                    .params(_xal_cid=coid[0], _xal_oid=coid[1])
                     .all())
 
             for obj in changed_objects:
