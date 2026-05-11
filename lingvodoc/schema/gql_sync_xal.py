@@ -678,25 +678,30 @@ def ListChanges(info, perspective_id, remote, sync_between, action, debug_flag=F
                 getattr(model, 'marked_for_deletion', False) == False
             ] if action == 'create' else [])
 
-            relatives_cte = (
-                DBSession
-                    .query(model)
-                    .filter(*dbFilter)
-                    .cte())
+            # xal-leak fix: was previously building a CTE on (model, dbFilter)
+            # then running two queries against the CTE — one filtered by
+            # sync_point (changed_objects), one unfiltered (relatives). The
+            # CTE construct was created fresh per recursion node and never
+            # GC-released because each .cte() registers DDL events in
+            # sqlalchemy.event.registry._key_to_collection, which holds
+            # strong refs.  Equivalent semantics without CTE: two direct
+            # queries on the model with the same filter.
 
             # Getting related objects which are updated
             # after 'sync_point' date
             changed_objects = (
                 DBSession
-                    .query(relatives_cte)
+                    .query(model)
+                    .filter(*dbFilter)
                     .filter(local_result['sync_point']
-                            < func.date_part('EPOCH', relatives_cte.c.updated_at))
+                            < func.date_part('EPOCH', model.updated_at))
                     .all())
 
             # Getting all related objects to get next relations
             relatives = (
                 DBSession
-                    .query(relatives_cte)
+                    .query(model)
+                    .filter(*dbFilter)
                     .all())
 
             for obj in changed_objects:
