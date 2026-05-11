@@ -1,7 +1,7 @@
 import gc
 import time
 from time import time as now
-from datetime import datetime
+from datetime import datetime, timezone
 import pickle
 import gzip
 import sys
@@ -475,11 +475,38 @@ def _xal_leak_bulk_walk(perspective_id, sync_point, action, local_result,
         log.warning(f"  bulk-walk timing  {label:<24s}  {now_t - _stage_t0[0]:6.2f}s")
         _stage_t0[0] = now_t
 
+    def _row_to_dict(r):
+        """Convert ORM instance OR SQLA RowProxy to plain column-name -> value dict.
+
+        ORM goes through TypeDecorator.process_result_value (EpochType
+        converts datetime -> epoch float). RowProxy from raw text()
+        bypasses that, returning datetime. To match the baseline output
+        we manually apply the EpochType conversion for `created_at` /
+        `updated_at` when we see a datetime on a RowProxy row.
+
+        as_dict() in this file tries `r._asdict()` first, then falls
+        back to `r.__dict__` filter. RowProxy in SQLA 1.2 has neither
+        — `__dict__` access is interpreted as a column lookup. So
+        for RowProxy we use `dict(r.items())` directly.
+        """
+        if hasattr(r, '_sa_instance_state'):
+            # ORM instance — has the SQLA state attribute. EpochType
+            # already applied; nothing to do.
+            return {k: v for k, v in r.__dict__.items() if not k.startswith('_')}
+        # RowProxy path. Apply EpochType-equivalent conversion for the
+        # known epoch-encoded timestamp columns.
+        d = dict(r.items())
+        for k in ('created_at', 'updated_at'):
+            v = d.get(k)
+            if hasattr(v, 'timestamp'):  # datetime-like
+                d[k] = v.replace(tzinfo=timezone.utc).timestamp()
+        return d
+
     def _add(table, rows, also_subject=False):
         d = local_result.setdefault(table, {})
         for r in rows:
             client_ids.add(r.client_id)
-            d[key2str(r.client_id, r.object_id)] = as_dict(r)
+            d[key2str(r.client_id, r.object_id)] = _row_to_dict(r)
             if also_subject:
                 subject_ids.add((r.client_id, r.object_id))
 
@@ -668,24 +695,22 @@ def _xal_leak_bulk_walk(perspective_id, sync_point, action, local_result,
         # Recursive arm: optional "e.marked_for_deletion = false AND " prefix
         e_md_recur = (
             "e.marked_for_deletion = false and " if action == 'create' else "")
+        # Store FULL entity rows in the temp table (not just IDs). Then we
+        # can read them back with raw SELECT — skipping the JOIN AND skipping
+        # ORM hydration. RowProxy._asdict() produces the same dict shape
+        # as ORM as_dict() for standard column types.
         ent_sql = text(f"""
             create temporary table {ent_ids_table}
                 on commit drop as
             with recursive
               le_seed (cid, oid) as (values {le_values}),
               ent_walk as (
-                select e.client_id, e.object_id,
-                       e.self_client_id, e.self_object_id,
-                       e.link_client_id, e.link_object_id
-                  from entity e, le_seed
+                select e.* from entity e, le_seed
                  where e.parent_client_id = le_seed.cid
                    and e.parent_object_id = le_seed.oid
                    {e_md_anchor}
                 union
-                select e.client_id, e.object_id,
-                       e.self_client_id, e.self_object_id,
-                       e.link_client_id, e.link_object_id
-                  from entity e, ent_walk
+                select e.* from entity e, ent_walk
                  where {e_md_recur}(
                          (e.client_id = ent_walk.self_client_id
                           and e.object_id = ent_walk.self_object_id)
@@ -693,8 +718,7 @@ def _xal_leak_bulk_walk(perspective_id, sync_point, action, local_result,
                           and e.parent_object_id = ent_walk.link_object_id)
                        )
               )
-            select client_id, object_id, link_client_id, link_object_id
-              from ent_walk
+            select * from ent_walk
         """)
         DBSession.execute(ent_sql)
         _t('ent_recursive_cte')
@@ -707,23 +731,11 @@ def _xal_leak_bulk_walk(perspective_id, sync_point, action, local_result,
         for r in linked_le_rows:
             le_ids.add((r.link_client_id, r.link_object_id))
 
-        # SA Table object referencing the temp table for ORM JOINs:
-        ent_ids_md = SAMeta()
-        ent_ids_tbl = SATable(
-            ent_ids_table, ent_ids_md,
-            SACol('client_id', SABigInt),
-            SACol('object_id', SABigInt),
-            SACol('link_client_id', SABigInt),
-            SACol('link_object_id', SABigInt),
-        )
-
-        # ORM bulk fetch via JOIN — no Python-side ID list construction:
-        ent_rows = (DBSession.query(dbEntity)
-                    .join(ent_ids_tbl,
-                          sa_and(
-                              dbEntity.client_id == ent_ids_tbl.c.client_id,
-                              dbEntity.object_id == ent_ids_tbl.c.object_id))
-                    .all())
+        # Read all entity rows directly from the temp table as RowProxy —
+        # no JOIN, no ORM hydration. _asdict() via as_dict() yields the
+        # same dict shape downstream consumers expect.
+        ent_rows = DBSession.execute(
+            text(f"select * from {ent_ids_table}")).fetchall()
         _add('Entity', _filter_changed(ent_rows))
         for E in ent_rows:
             ent_ids.add((E.client_id, E.object_id))
@@ -740,28 +752,27 @@ def _xal_leak_bulk_walk(perspective_id, sync_point, action, local_result,
     _t('le_full')
 
     # --- Stage 10: PublishingEntity (1:1 by id with Entity) ---
-    # JOIN against the entity-ids temp table from stage 8 — same trick.
+    # Raw SELECT joined against the entity-ids temp table — RowProxy
+    # path, same shape as the Entity stage above.
     if ent_ids and ent_ids_table is not None:
-        pe_rows = (DBSession.query(dbPublishingEntity)
-                   .join(ent_ids_tbl,
-                         sa_and(
-                             dbPublishingEntity.client_id == ent_ids_tbl.c.client_id,
-                             dbPublishingEntity.object_id == ent_ids_tbl.c.object_id))
-                   .all())
+        pe_rows = DBSession.execute(text(f"""
+            select pe.* from publishingentity pe, {ent_ids_table} t
+             where pe.client_id = t.client_id
+               and pe.object_id = t.object_id
+        """)).fetchall()
         _add('PublishingEntity', _filter_changed(pe_rows))
     _t('pe')
 
     # --- Stage 11: ParserResult under entities (via entity_ FK) ---
-    # JOIN against the entity-ids temp table.
+    # Raw SELECT joined against the entity-ids temp table.
     if ent_ids and ent_ids_table is not None:
-        pr_q = (DBSession.query(dbParserResult)
-                .join(ent_ids_tbl,
-                      sa_and(
-                          dbParserResult.entity_client_id == ent_ids_tbl.c.client_id,
-                          dbParserResult.entity_object_id == ent_ids_tbl.c.object_id)))
-        if action == 'create':
-            pr_q = pr_q.filter(dbParserResult.marked_for_deletion == False)
-        pr_rows = pr_q.all()
+        pr_md = "and pr.marked_for_deletion = false" if action == 'create' else ""
+        pr_rows = DBSession.execute(text(f"""
+            select pr.* from parserresult pr, {ent_ids_table} t
+             where pr.entity_client_id = t.client_id
+               and pr.entity_object_id = t.object_id
+               {pr_md}
+        """)).fetchall()
         _add('ParserResult', _filter_changed(pr_rows))
         for PR in pr_rows:
             if PR.parser_client_id is not None:
