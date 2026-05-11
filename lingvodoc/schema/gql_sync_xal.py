@@ -397,6 +397,99 @@ def _xal_leak_log_rss(stage, perspective_id, sync_point, rss_kb):
         pass
 
 
+def _xal_leak_diagnose():
+    """Dump diagnostic info about retained SQLAlchemy objects after a ListChanges call.
+
+    Counts gc-tracked instances of classes the colleague's tracemalloc
+    flagged (DDLEventsDispatch, Column, _anonymous_label, etc.),
+    introspects the SQLAlchemy engine compiled-statement cache, and
+    walks gc.get_referrers() on a sample retained Column +
+    _anonymous_label to identify the root holder.
+    """
+    try:
+        import gc
+        from collections import Counter
+
+        log.warning("=== xal-leak diagnose: BEGIN ===")
+
+        # --- 1. Type counts in gc.get_objects() ---
+        watch_types = {
+            'Column', '_anonymous_label', '_truncated_label',
+            '_CompileLabel', 'DDLEventsDispatch', 'CTE',
+            'Subquery', 'TextClause', 'BindParameter',
+        }
+        type_counts = Counter()
+        sample_objs = {}  # type_name -> sample object
+
+        # Single pass — gc.get_objects() can be expensive for large heaps
+        all_objs = gc.get_objects()
+        log.warning(f"gc.get_objects() returned {len(all_objs)} tracked objects")
+
+        for obj in all_objs:
+            tn = type(obj).__name__
+            if tn in watch_types:
+                type_counts[tn] += 1
+                if tn not in sample_objs:
+                    sample_objs[tn] = obj
+
+        log.warning(f"GC type counts (watched): {dict(type_counts.most_common())}")
+        del all_objs  # release the big list
+
+        # --- 2. SQLAlchemy engine cache introspection ---
+        try:
+            bind = DBSession.bind
+            cc = getattr(bind, '_compiled_cache', None)
+            log.warning(
+                f"engine._compiled_cache: type={type(cc).__name__} "
+                f"size={len(cc) if cc is not None and hasattr(cc, '__len__') else cc!r}"
+            )
+        except Exception as e:
+            log.warning(f"engine cache introspection failed: {e}")
+
+        # --- 3. event.registry / _key_to_collection ---
+        try:
+            from sqlalchemy import event as sa_event
+            reg = getattr(sa_event, 'registry', None)
+            if reg is not None:
+                k2c = getattr(reg, '_key_to_collection', None)
+                if k2c is not None:
+                    log.warning(f"event.registry._key_to_collection size: {len(k2c)}")
+                else:
+                    log.warning("event.registry has no _key_to_collection attr")
+            else:
+                log.warning("sqlalchemy.event has no registry attr")
+        except Exception as e:
+            log.warning(f"event registry introspection failed: {e}")
+
+        # --- 4. Referrer walks for a sample of each type ---
+        for type_name, obj in sample_objs.items():
+            if obj is None:
+                continue
+            try:
+                referrers = gc.get_referrers(obj)
+                ref_type_counts = Counter(type(r).__name__ for r in referrers)
+                log.warning(
+                    f"sample {type_name} (id={id(obj)}): "
+                    f"{len(referrers)} referrers, types={dict(ref_type_counts.most_common(10))}"
+                )
+                # Show first few referrers for the most-leaked types
+                if type_name in ('Column', '_anonymous_label', 'DDLEventsDispatch'):
+                    for i, r in enumerate(referrers[:5]):
+                        desc = repr(r)
+                        if len(desc) > 250:
+                            desc = desc[:250] + '...'
+                        log.warning(f"  {type_name}[{id(obj)}].ref[{i}] {type(r).__name__}: {desc}")
+                # Don't keep a strong ref to the sample after we're done
+                del referrers
+            except Exception as e:
+                log.warning(f"referrer walk for {type_name} failed: {e}")
+
+        log.warning("=== xal-leak diagnose: END ===")
+
+    except Exception as e:
+        log.warning(f"_xal_leak_diagnose top-level failure: {e}")
+
+
 def ListChanges(info, perspective_id, remote, sync_between, action, debug_flag=False):
 
     # Memory tracing
@@ -739,6 +832,8 @@ def ListChanges(info, perspective_id, remote, sync_between, action, debug_flag=F
         gc.collect()
         # xal-leak: post-cleanup sample (after expunge_all + gc.collect)
         _xal_leak_log_rss('post-cleanup', perspective_id, sync_point, _xal_leak_vmrss_kb())
+        # xal-leak: diagnostic dump (after cleanup, before request unwind)
+        _xal_leak_diagnose()
         if debug_flag and False:
             check_memory()
             snap2 = tracemalloc.take_snapshot()
