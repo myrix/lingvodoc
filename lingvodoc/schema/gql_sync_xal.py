@@ -648,8 +648,15 @@ def _xal_leak_bulk_walk(perspective_id, sync_point, action, local_result,
     _t('le')
 
     # --- Stage 8: Entity (recursive: self_, link_) ---
+    # Use a temp table to avoid round-tripping 69K IDs Python<->SQL.
+    # The recursive CTE populates the temp table directly; then the
+    # ORM query JOINs against it to hydrate full Entity rows.
+    # PublishingEntity stage below also JOINs against the same temp table.
+    ent_ids_table = None
     if le_ids:
-        # Build VALUES list for LE IDs (postgres VALUES handles thousands fine)
+        import uuid
+        from sqlalchemy import Table as SATable, Column as SACol, BigInteger as SABigInt, MetaData as SAMeta, and_ as sa_and
+        ent_ids_table = 'xal_ent_ids_' + uuid.uuid4().hex
         le_values = ', '.join(f"({c}::bigint, {o}::bigint)" for c, o in le_ids)
         # Postgres requires the recursive part of a recursive CTE to be a
         # single SELECT (or UNION of selects, but not mixed with the
@@ -657,15 +664,23 @@ def _xal_leak_bulk_walk(perspective_id, sync_point, action, local_result,
         # one recursive arm with OR.
         e_md = md_str.replace('marked_for_deletion', 'e.marked_for_deletion')
         ent_sql = text(f"""
+            create temporary table {ent_ids_table}
+                on commit drop as
             with recursive
               le_seed (cid, oid) as (values {le_values}),
               ent_walk as (
-                select e.* from entity e, le_seed
+                select e.client_id, e.object_id,
+                       e.self_client_id, e.self_object_id,
+                       e.link_client_id, e.link_object_id
+                  from entity e, le_seed
                  where e.parent_client_id = le_seed.cid
                    and e.parent_object_id = le_seed.oid
                    {e_md}
                 union
-                select e.* from entity e, ent_walk
+                select e.client_id, e.object_id,
+                       e.self_client_id, e.self_object_id,
+                       e.link_client_id, e.link_object_id
+                  from entity e, ent_walk
                  where {e_md.lstrip().lstrip('and ').strip()}
                    and (
                      (e.client_id = ent_walk.self_client_id
@@ -677,21 +692,37 @@ def _xal_leak_bulk_walk(perspective_id, sync_point, action, local_result,
             select client_id, object_id, link_client_id, link_object_id
               from ent_walk
         """)
-        ent_id_rows = DBSession.execute(ent_sql).fetchall()
+        DBSession.execute(ent_sql)
         _t('ent_recursive_cte')
-        ent_id_pairs = [(r.client_id, r.object_id) for r in ent_id_rows]
-        # Linked LE IDs from Entity link_
-        for r in ent_id_rows:
-            if r.link_client_id is not None and r.link_object_id is not None:
-                le_ids.add((r.link_client_id, r.link_object_id))
-        if ent_id_pairs:
-            e_filt = [_id_pairs_in(dbEntity, 'client_id', 'object_id', ent_id_pairs)]
-            if action == 'create':
-                e_filt.append(dbEntity.marked_for_deletion == False)
-            ent_rows = DBSession.query(dbEntity).filter(*e_filt).all()
-            _add('Entity', _filter_changed(ent_rows))
-            for E in ent_rows:
-                ent_ids.add((E.client_id, E.object_id))
+
+        # Pull only the link_'d LE IDs we don't yet have (small set):
+        linked_le_rows = DBSession.execute(text(
+            f"select distinct link_client_id, link_object_id "
+            f"  from {ent_ids_table} "
+            f" where link_client_id is not null")).fetchall()
+        for r in linked_le_rows:
+            le_ids.add((r.link_client_id, r.link_object_id))
+
+        # SA Table object referencing the temp table for ORM JOINs:
+        ent_ids_md = SAMeta()
+        ent_ids_tbl = SATable(
+            ent_ids_table, ent_ids_md,
+            SACol('client_id', SABigInt),
+            SACol('object_id', SABigInt),
+            SACol('link_client_id', SABigInt),
+            SACol('link_object_id', SABigInt),
+        )
+
+        # ORM bulk fetch via JOIN — no Python-side ID list construction:
+        ent_rows = (DBSession.query(dbEntity)
+                    .join(ent_ids_tbl,
+                          sa_and(
+                              dbEntity.client_id == ent_ids_tbl.c.client_id,
+                              dbEntity.object_id == ent_ids_tbl.c.object_id))
+                    .all())
+        _add('Entity', _filter_changed(ent_rows))
+        for E in ent_rows:
+            ent_ids.add((E.client_id, E.object_id))
         _t('ent_orm_fetch')
 
     # --- Stage 9: Re-fetch all LEs (now including link_'d ones) ---
@@ -705,21 +736,28 @@ def _xal_leak_bulk_walk(perspective_id, sync_point, action, local_result,
     _t('le_full')
 
     # --- Stage 10: PublishingEntity (1:1 by id with Entity) ---
-    if ent_ids:
-        pe_filt = [_id_pairs_in(dbPublishingEntity, 'client_id', 'object_id', list(ent_ids))]
-        # PE has no marked_for_deletion column; no filter
-        pe_rows = DBSession.query(dbPublishingEntity).filter(*pe_filt).all()
+    # JOIN against the entity-ids temp table from stage 8 — same trick.
+    if ent_ids and ent_ids_table is not None:
+        pe_rows = (DBSession.query(dbPublishingEntity)
+                   .join(ent_ids_tbl,
+                         sa_and(
+                             dbPublishingEntity.client_id == ent_ids_tbl.c.client_id,
+                             dbPublishingEntity.object_id == ent_ids_tbl.c.object_id))
+                   .all())
         _add('PublishingEntity', _filter_changed(pe_rows))
     _t('pe')
 
-    # --- Stage 11: ParserResult under entities (via entity_) ---
-    if ent_ids:
-        pr_filt = [
-            tuple_(dbParserResult.entity_client_id, dbParserResult.entity_object_id)
-                .in_(ids_to_id_query(list(ent_ids)))]
+    # --- Stage 11: ParserResult under entities (via entity_ FK) ---
+    # JOIN against the entity-ids temp table.
+    if ent_ids and ent_ids_table is not None:
+        pr_q = (DBSession.query(dbParserResult)
+                .join(ent_ids_tbl,
+                      sa_and(
+                          dbParserResult.entity_client_id == ent_ids_tbl.c.client_id,
+                          dbParserResult.entity_object_id == ent_ids_tbl.c.object_id)))
         if action == 'create':
-            pr_filt.append(dbParserResult.marked_for_deletion == False)
-        pr_rows = DBSession.query(dbParserResult).filter(*pr_filt).all()
+            pr_q = pr_q.filter(dbParserResult.marked_for_deletion == False)
+        pr_rows = pr_q.all()
         _add('ParserResult', _filter_changed(pr_rows))
         for PR in pr_rows:
             if PR.parser_client_id is not None:
