@@ -367,6 +367,36 @@ def MergeRoles(roles_data, debug_flag=False):
         raise
 
 
+# --- xal-leak instrumentation (plans/2026_05_11_xal_memory_leak/) ---
+# Three RSS samples per ListChanges call appended to /tmp/xal_leak_rss.csv:
+#   pre              just inside the try, before any work
+#   post-recursion   just before the finally fires (after returning result)
+#   post-cleanup     in finally, after expunge_all() + gc.collect()
+# Strip before merging upstream.
+_XAL_LEAK_RSS_CSV = '/tmp/xal_leak_rss.csv'
+
+def _xal_leak_vmrss_kb():
+    try:
+        with open(f'/proc/{os.getpid()}/status') as f:
+            for line in f:
+                if line.startswith('VmRSS:'):
+                    return int(line.split()[1])
+    except Exception:
+        pass
+    return -1
+
+def _xal_leak_log_rss(stage, perspective_id, sync_point, rss_kb):
+    try:
+        with open(_XAL_LEAK_RSS_CSV, 'a') as f:
+            f.write(
+                f"{datetime.utcnow().isoformat()},{stage},"
+                f"{perspective_id[0]},{perspective_id[1]},"
+                f"{sync_point},{rss_kb},{os.getpid()}\n"
+            )
+    except Exception:
+        pass
+
+
 def ListChanges(info, perspective_id, remote, sync_between, action, debug_flag=False):
 
     # Memory tracing
@@ -641,7 +671,11 @@ def ListChanges(info, perspective_id, remote, sync_between, action, debug_flag=F
             log.warning(str(e))
             return FAILURE
 
+    _xal_leak_rss_post = [None]  # mutable holder so finally can read it
+
     try:
+        # xal-leak: pre sample (start of work)
+        _xal_leak_log_rss('pre', perspective_id, sync_point, _xal_leak_vmrss_kb())
 
         # Get client_id from security data
         if not request.authenticated_userid:
@@ -649,7 +683,9 @@ def ListChanges(info, perspective_id, remote, sync_between, action, debug_flag=F
 
         # Cross-server query
         if local != remote:
-            return cross_request()
+            result = cross_request()
+            _xal_leak_rss_post[0] = _xal_leak_vmrss_kb()
+            return result
 
         if debug_flag:
             log.warning('\nPreparing sync...')
@@ -678,6 +714,7 @@ def ListChanges(info, perspective_id, remote, sync_between, action, debug_flag=F
             log.warning(f'\nSkipped repeats: {repeats}')
             log.warning(f'Local stored: {local} -> {pickle_path}')
 
+        _xal_leak_rss_post[0] = _xal_leak_vmrss_kb()
         return local_result if foreign_side else summary(local_result)
 
     except Exception as e:
@@ -689,13 +726,19 @@ def ListChanges(info, perspective_id, remote, sync_between, action, debug_flag=F
         local_result['warns'].append(str(e))
         store_data(local, local_result)
 
+        _xal_leak_rss_post[0] = _xal_leak_vmrss_kb()
         return local_result if foreign_side else summary(local_result)
 
     finally:
+        # xal-leak: post-recursion sample (captured just before finally fires)
+        if _xal_leak_rss_post[0] is not None:
+            _xal_leak_log_rss('post-recursion', perspective_id, sync_point, _xal_leak_rss_post[0])
         log.warning('Run garbage collector')
         del local_result
         DBSession.expunge_all()
         gc.collect()
+        # xal-leak: post-cleanup sample (after expunge_all + gc.collect)
+        _xal_leak_log_rss('post-cleanup', perspective_id, sync_point, _xal_leak_vmrss_kb())
         if debug_flag and False:
             check_memory()
             snap2 = tracemalloc.take_snapshot()
