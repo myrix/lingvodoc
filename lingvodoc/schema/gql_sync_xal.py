@@ -13,7 +13,8 @@ import psutil
 import transaction
 import tracemalloc
 import objgraph
-from sqlalchemy import func, tuple_, bindparam
+import uuid
+from sqlalchemy import bindparam, func, text, tuple_
 from sqlalchemy.dialects.postgresql import insert
 from itertools import zip_longest, starmap
 from lingvodoc.schema.gql_holders import ResponseError
@@ -367,46 +368,17 @@ def MergeRoles(roles_data, debug_flag=False):
         raise
 
 
-# --- xal-leak instrumentation (plans/2026_05_11_xal_memory_leak/) ---
-# Three RSS samples per ListChanges call appended to /tmp/xal_leak_rss.csv:
-#   pre              just inside the try, before any work
-#   post-recursion   just before the finally fires (after returning result)
-#   post-cleanup     in finally, after expunge_all() + gc.collect()
-# Strip before merging upstream.
-_XAL_LEAK_RSS_CSV = '/tmp/xal_leak_rss.csv'
+# Cache of parameterized (q_changed, q_relatives) per (model, suff, action)
+# combo — used by the legacy recursive get_db_objects path inside
+# ListChanges. The expression tree (BindParameter, anonymous labels, etc.)
+# is built ONCE per cache entry; only the param VALUES change per call via
+# Query.params(). Eliminates the per-call query-construction churn that
+# was responsible for the residual leak after the no-CTE refactor (the
+# CTE-event-registry leak was the dominant pre-existing issue and is
+# addressed separately by the no-CTE form below).
+_fk_query_cache = {}
 
-def _xal_leak_vmrss_kb():
-    try:
-        with open(f'/proc/{os.getpid()}/status') as f:
-            for line in f:
-                if line.startswith('VmRSS:'):
-                    return int(line.split()[1])
-    except Exception:
-        pass
-    return -1
-
-def _xal_leak_log_rss(stage, perspective_id, sync_point, rss_kb):
-    try:
-        with open(_XAL_LEAK_RSS_CSV, 'a') as f:
-            f.write(
-                f"{datetime.utcnow().isoformat()},{stage},"
-                f"{perspective_id[0]},{perspective_id[1]},"
-                f"{sync_point},{rss_kb},{os.getpid()}\n"
-            )
-    except Exception:
-        pass
-
-
-# --- xal-leak query-reuse cache ---
-# Per (model, suff, action) combination, build the parameterized Query
-# objects once and cache. The expression tree (BindParameter,
-# _CompileLabel, etc.) is built ONCE per cache entry; only the param
-# VALUES change per call via Query.params(). Eliminates the per-call
-# query-construction churn that the no-CTE refactor's residual leak
-# came from. Strip before merging upstream.
-_xal_leak_query_cache = {}
-
-def _xal_leak_get_query(model, suff, action):
+def _get_or_build_fk_query(model, suff, action):
     """Return (q_changed, q_relatives) for this (model, suff, action) combo.
 
     q_changed: filtered by FK + sync_point (param :_xal_sync_point)
@@ -415,8 +387,8 @@ def _xal_leak_get_query(model, suff, action):
     Both expect params: _xal_cid, _xal_oid (and _xal_sync_point for q_changed).
     """
     key = (model.__name__, suff, action)
-    if key in _xal_leak_query_cache:
-        return _xal_leak_query_cache[key]
+    if key in _fk_query_cache:
+        return _fk_query_cache[key]
 
     cid_col = getattr(model, f'{suff}client_id')
     oid_col = getattr(model, f'{suff}object_id')
@@ -434,27 +406,25 @@ def _xal_leak_get_query(model, suff, action):
     q_changed = q_relatives.filter(
         bindparam('_xal_sync_point') < func.date_part('EPOCH', model.updated_at))
 
-    _xal_leak_query_cache[key] = (q_changed, q_relatives)
+    _fk_query_cache[key] = (q_changed, q_relatives)
     return q_changed, q_relatives
 
 
-def _xal_leak_bulk_walk(perspective_id, sync_point, action, local_result,
-                        client_ids, subject_ids):
+def _walk_perspective_bulk(perspective_id, sync_point, action, local_result,
+                           client_ids, subject_ids):
     """Bulk-query equivalent of the process_db_objects Python recursion.
 
     Replaces ~N per-FK-node queries (where N scales with entity count) with
     a fixed handful (~12-15) of bulk queries, including ~3 recursive CTEs
     for the parts that need recursive traversal (Language ancestors,
     DictionaryPerspectiveToField self-references, Entity self-+ link-
-    references).
+    references). The Entity recursive CTE additionally populates a temp
+    table that subsequent stages (PublishingEntity, ParserResult) JOIN
+    against, avoiding a Python<->SQL round-trip of all entity IDs.
 
     Mutates local_result, client_ids, subject_ids to mirror the side
     effects the original recursion would have produced.
-
-    Triggered when env XAL_BULK=1 (otherwise the original recursion runs).
     """
-    from sqlalchemy import text
-
     # Convenience: a row passes the action filter if (action != 'create')
     # OR the row isn't marked deleted.
     md_str = "and marked_for_deletion = false" if action == 'create' else ""
@@ -463,17 +433,9 @@ def _xal_leak_bulk_walk(perspective_id, sync_point, action, local_result,
     # across stages.
     le_ids = set()           # LexicalEntry IDs (perspective + Entity link_)
     ent_ids = set()          # Entity IDs (for PE/PR lookup)
-    pr_ids = set()           # ParserResult IDs (for Parser lookup)
     parser_ids = set()       # Parser IDs
     field_ids = set()        # Field IDs
     gist_ids = set()         # TranslationGist IDs (collected from many sources)
-
-    # Per-stage timing
-    _stage_t0 = [time.time()]
-    def _t(label):
-        now_t = time.time()
-        log.warning(f"  bulk-walk timing  {label:<24s}  {now_t - _stage_t0[0]:6.2f}s")
-        _stage_t0[0] = now_t
 
     def _row_to_dict(r):
         """Convert ORM instance OR SQLA RowProxy to plain column-name -> value dict.
@@ -543,8 +505,6 @@ def _xal_leak_bulk_walk(perspective_id, sync_point, action, local_result,
             return False  # never match — caller should short-circuit
         return tuple_(getattr(model, attr_cid), getattr(model, attr_oid)).in_(
             ids_to_id_query(ids_list))
-
-    log.warning("=== bulk-walk: BEGIN ===")
     # --- Stage 1: Perspective ---
     pcid, poid = perspective_id
     persp_filt = [
@@ -557,7 +517,6 @@ def _xal_leak_bulk_walk(perspective_id, sync_point, action, local_result,
     if not persp_rows:
         return  # nothing to do
     _add('DictionaryPerspective', _filter_changed(persp_rows), also_subject=True)
-    _t('persp')
     persp = persp_rows[0]
     for cid, oid in [
         (persp.translation_gist_client_id, persp.translation_gist_object_id),
@@ -575,7 +534,6 @@ def _xal_leak_bulk_walk(perspective_id, sync_point, action, local_result,
         dict_filt.append(dbDictionary.marked_for_deletion == False)
     dict_rows = DBSession.query(dbDictionary).filter(*dict_filt).all()
     _add('Dictionary', _filter_changed(dict_rows), also_subject=True)
-    _t('dict')
     if dict_rows:
         d = dict_rows[0]
         for cid, oid in [
@@ -616,7 +574,6 @@ def _xal_leak_bulk_walk(perspective_id, sync_point, action, local_result,
             for L in lang_rows:
                 if L.translation_gist_client_id is not None:
                     gist_ids.add((L.translation_gist_client_id, L.translation_gist_object_id))
-    _t('lang')
 
     # --- Stage 5: DictionaryPerspectiveToField (with self_ recursion) ---
     dpf_sql = text(f"""
@@ -643,7 +600,6 @@ def _xal_leak_bulk_walk(perspective_id, sync_point, action, local_result,
         for D in dpf_rows:
             if D.field_client_id is not None:
                 field_ids.add((D.field_client_id, D.field_object_id))
-    _t('dpf')
 
     # --- Stage 6: Field ---
     if field_ids:
@@ -659,7 +615,6 @@ def _xal_leak_bulk_walk(perspective_id, sync_point, action, local_result,
             ]:
                 if cid is not None and oid is not None:
                     gist_ids.add((cid, oid))
-    _t('field')
 
     # --- Stage 7: LexicalEntry for the perspective ---
     le_filt = [
@@ -672,7 +627,6 @@ def _xal_leak_bulk_walk(perspective_id, sync_point, action, local_result,
     _add('LexicalEntry', _filter_changed(le_rows))
     for LE in le_rows:
         le_ids.add((LE.client_id, LE.object_id))
-    _t('le')
 
     # --- Stage 8: Entity (recursive: self_, link_) ---
     # Use a temp table to avoid round-tripping 69K IDs Python<->SQL.
@@ -681,8 +635,6 @@ def _xal_leak_bulk_walk(perspective_id, sync_point, action, local_result,
     # PublishingEntity stage below also JOINs against the same temp table.
     ent_ids_table = None
     if le_ids:
-        import uuid
-        from sqlalchemy import Table as SATable, Column as SACol, BigInteger as SABigInt, MetaData as SAMeta, and_ as sa_and
         ent_ids_table = 'xal_ent_ids_' + uuid.uuid4().hex
         le_values = ', '.join(f"({c}::bigint, {o}::bigint)" for c, o in le_ids)
         # Postgres requires the recursive part of a recursive CTE to be a
@@ -721,7 +673,6 @@ def _xal_leak_bulk_walk(perspective_id, sync_point, action, local_result,
             select * from ent_walk
         """)
         DBSession.execute(ent_sql)
-        _t('ent_recursive_cte')
 
         # Pull only the link_'d LE IDs we don't yet have (small set):
         linked_le_rows = DBSession.execute(text(
@@ -739,7 +690,6 @@ def _xal_leak_bulk_walk(perspective_id, sync_point, action, local_result,
         _add('Entity', _filter_changed(ent_rows))
         for E in ent_rows:
             ent_ids.add((E.client_id, E.object_id))
-        _t('ent_orm_fetch')
 
     # --- Stage 9: Re-fetch all LEs (now including link_'d ones) ---
     if le_ids:
@@ -749,7 +699,6 @@ def _xal_leak_bulk_walk(perspective_id, sync_point, action, local_result,
         le_rows_full = DBSession.query(dbLexicalEntry).filter(*le_full_filt).all()
         # Append-only update — already-added entries get overwritten with same data
         _add('LexicalEntry', _filter_changed(le_rows_full))
-    _t('le_full')
 
     # --- Stage 10: PublishingEntity (1:1 by id with Entity) ---
     # Raw SELECT joined against the entity-ids temp table — RowProxy
@@ -761,7 +710,6 @@ def _xal_leak_bulk_walk(perspective_id, sync_point, action, local_result,
                and pe.object_id = t.object_id
         """)).fetchall()
         _add('PublishingEntity', _filter_changed(pe_rows))
-    _t('pe')
 
     # --- Stage 11: ParserResult under entities (via entity_ FK) ---
     # Raw SELECT joined against the entity-ids temp table.
@@ -777,7 +725,6 @@ def _xal_leak_bulk_walk(perspective_id, sync_point, action, local_result,
         for PR in pr_rows:
             if PR.parser_client_id is not None:
                 parser_ids.add((PR.parser_client_id, PR.parser_object_id))
-    _t('pr')
 
     # --- Stage 12: Parser ---
     if parser_ids:
@@ -787,7 +734,6 @@ def _xal_leak_bulk_walk(perspective_id, sync_point, action, local_result,
             pa_filt.append(dbParser.marked_for_deletion == False)
         pa_rows = DBSession.query(dbParser).filter(*pa_filt).all()
         _add('Parser', _filter_changed(pa_rows))
-    _t('parser')
 
     # --- Stage 13: TranslationGist (all collected) ---
     if gist_ids:
@@ -796,7 +742,6 @@ def _xal_leak_bulk_walk(perspective_id, sync_point, action, local_result,
             tg_filt.append(dbTranslationGist.marked_for_deletion == False)
         tg_rows = DBSession.query(dbTranslationGist).filter(*tg_filt).all()
         _add('TranslationGist', _filter_changed(tg_rows), also_subject=True)
-    _t('tg')
 
     # --- Stage 14: TranslationAtom (children of those gists) ---
     if gist_ids:
@@ -807,101 +752,6 @@ def _xal_leak_bulk_walk(perspective_id, sync_point, action, local_result,
             ta_filt.append(dbTranslationAtom.marked_for_deletion == False)
         ta_rows = DBSession.query(dbTranslationAtom).filter(*ta_filt).all()
         _add('TranslationAtom', _filter_changed(ta_rows), also_subject=True)
-    _t('ta')
-    log.warning("=== bulk-walk: END ===")
-
-
-def _xal_leak_diagnose():
-    """Dump diagnostic info about retained SQLAlchemy objects after a ListChanges call.
-
-    Counts gc-tracked instances of classes the colleague's tracemalloc
-    flagged (DDLEventsDispatch, Column, _anonymous_label, etc.),
-    introspects the SQLAlchemy engine compiled-statement cache, and
-    walks gc.get_referrers() on a sample retained Column +
-    _anonymous_label to identify the root holder.
-    """
-    try:
-        import gc
-        from collections import Counter
-
-        log.warning("=== xal-leak diagnose: BEGIN ===")
-
-        # --- 1. Type counts in gc.get_objects() ---
-        watch_types = {
-            'Column', '_anonymous_label', '_truncated_label',
-            '_CompileLabel', 'DDLEventsDispatch', 'CTE',
-            'Subquery', 'TextClause', 'BindParameter',
-        }
-        type_counts = Counter()
-        sample_objs = {}  # type_name -> sample object
-
-        # Single pass — gc.get_objects() can be expensive for large heaps
-        all_objs = gc.get_objects()
-        log.warning(f"gc.get_objects() returned {len(all_objs)} tracked objects")
-
-        for obj in all_objs:
-            tn = type(obj).__name__
-            if tn in watch_types:
-                type_counts[tn] += 1
-                if tn not in sample_objs:
-                    sample_objs[tn] = obj
-
-        log.warning(f"GC type counts (watched): {dict(type_counts.most_common())}")
-        del all_objs  # release the big list
-
-        # --- 2. SQLAlchemy engine cache introspection ---
-        try:
-            bind = DBSession.bind
-            cc = getattr(bind, '_compiled_cache', None)
-            log.warning(
-                f"engine._compiled_cache: type={type(cc).__name__} "
-                f"size={len(cc) if cc is not None and hasattr(cc, '__len__') else cc!r}"
-            )
-        except Exception as e:
-            log.warning(f"engine cache introspection failed: {e}")
-
-        # --- 3. event.registry / _key_to_collection ---
-        try:
-            from sqlalchemy import event as sa_event
-            reg = getattr(sa_event, 'registry', None)
-            if reg is not None:
-                k2c = getattr(reg, '_key_to_collection', None)
-                if k2c is not None:
-                    log.warning(f"event.registry._key_to_collection size: {len(k2c)}")
-                else:
-                    log.warning("event.registry has no _key_to_collection attr")
-            else:
-                log.warning("sqlalchemy.event has no registry attr")
-        except Exception as e:
-            log.warning(f"event registry introspection failed: {e}")
-
-        # --- 4. Referrer walks for a sample of each type ---
-        for type_name, obj in sample_objs.items():
-            if obj is None:
-                continue
-            try:
-                referrers = gc.get_referrers(obj)
-                ref_type_counts = Counter(type(r).__name__ for r in referrers)
-                log.warning(
-                    f"sample {type_name} (id={id(obj)}): "
-                    f"{len(referrers)} referrers, types={dict(ref_type_counts.most_common(10))}"
-                )
-                # Show first few referrers for the most-leaked types
-                if type_name in ('Column', '_anonymous_label', 'DDLEventsDispatch'):
-                    for i, r in enumerate(referrers[:5]):
-                        desc = repr(r)
-                        if len(desc) > 250:
-                            desc = desc[:250] + '...'
-                        log.warning(f"  {type_name}[{id(obj)}].ref[{i}] {type(r).__name__}: {desc}")
-                # Don't keep a strong ref to the sample after we're done
-                del referrers
-            except Exception as e:
-                log.warning(f"referrer walk for {type_name} failed: {e}")
-
-        log.warning("=== xal-leak diagnose: END ===")
-
-    except Exception as e:
-        log.warning(f"_xal_leak_diagnose top-level failure: {e}")
 
 
 def ListChanges(info, perspective_id, remote, sync_between, action, debug_flag=False):
@@ -1097,7 +947,7 @@ def ListChanges(info, perspective_id, remote, sync_between, action, debug_flag=F
             # (BindParameter, _CompileLabel, etc.) is built once and reused
             # across recursion nodes — only the param VALUES change per call.
 
-            q_changed, q_relatives = _xal_leak_get_query(model, suff, action)
+            q_changed, q_relatives = _get_or_build_fk_query(model, suff, action)
 
             changed_objects = (
                 q_changed
@@ -1177,21 +1027,14 @@ def ListChanges(info, perspective_id, remote, sync_between, action, debug_flag=F
             log.warning(str(e))
             return FAILURE
 
-    _xal_leak_rss_post = [None]  # mutable holder so finally can read it
-
     try:
-        # xal-leak: pre sample (start of work)
-        _xal_leak_log_rss('pre', perspective_id, sync_point, _xal_leak_vmrss_kb())
-
         # Get client_id from security data
         if not request.authenticated_userid:
             raise ResponseError('no client_id is in request')
 
         # Cross-server query
         if local != remote:
-            result = cross_request()
-            _xal_leak_rss_post[0] = _xal_leak_vmrss_kb()
-            return result
+            return cross_request()
 
         if debug_flag:
             log.warning('\nPreparing sync...')
@@ -1200,15 +1043,15 @@ def ListChanges(info, perspective_id, remote, sync_between, action, debug_flag=F
         # for local query get it from database
         local_result['sync_point'] = sync_point or get_sync_point()
 
-        ##### Running main recursion from here #####
-        if os.environ.get('XAL_BULK') == '1':
-            # xal-leak: bulk-walk path (~12-15 queries instead of N-per-FK-node).
-            # Same semantics as the recursion below; populates local_result,
-            # client_ids, subject_ids identically.
-            _xal_leak_bulk_walk(perspective_id, sync_point, action,
-                                local_result, client_ids, subject_ids)
-        elif process_db_objects(dbDictionaryPerspective, perspective_id, none) == FAILURE:
-            raise RuntimeError
+        # Bulk-walk replaces the per-FK-node Python recursion the function
+        # was originally built around (see process_db_objects above, kept
+        # in place as the authoritative reference for what this function
+        # computes). The bulk walk produces a bit-for-bit identical
+        # local_result with much lower memory and time cost, by issuing a
+        # fixed handful of bulk queries (~12-15) and 3 recursive CTEs
+        # rather than N queries per recursion node.
+        _walk_perspective_bulk(perspective_id, sync_point, action,
+                               local_result, client_ids, subject_ids)
 
         local_result['triumph'] = True
 
@@ -1226,7 +1069,6 @@ def ListChanges(info, perspective_id, remote, sync_between, action, debug_flag=F
             log.warning(f'\nSkipped repeats: {repeats}')
             log.warning(f'Local stored: {local} -> {pickle_path}')
 
-        _xal_leak_rss_post[0] = _xal_leak_vmrss_kb()
         return local_result if foreign_side else summary(local_result)
 
     except Exception as e:
@@ -1238,21 +1080,13 @@ def ListChanges(info, perspective_id, remote, sync_between, action, debug_flag=F
         local_result['warns'].append(str(e))
         store_data(local, local_result)
 
-        _xal_leak_rss_post[0] = _xal_leak_vmrss_kb()
         return local_result if foreign_side else summary(local_result)
 
     finally:
-        # xal-leak: post-recursion sample (captured just before finally fires)
-        if _xal_leak_rss_post[0] is not None:
-            _xal_leak_log_rss('post-recursion', perspective_id, sync_point, _xal_leak_rss_post[0])
         log.warning('Run garbage collector')
         del local_result
         DBSession.expunge_all()
         gc.collect()
-        # xal-leak: post-cleanup sample (after expunge_all + gc.collect)
-        _xal_leak_log_rss('post-cleanup', perspective_id, sync_point, _xal_leak_vmrss_kb())
-        # xal-leak: diagnostic dump (after cleanup, before request unwind)
-        _xal_leak_diagnose()
         if debug_flag and False:
             check_memory()
             snap2 = tracemalloc.take_snapshot()
