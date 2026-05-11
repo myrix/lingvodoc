@@ -438,6 +438,326 @@ def _xal_leak_get_query(model, suff, action):
     return q_changed, q_relatives
 
 
+def _xal_leak_bulk_walk(perspective_id, sync_point, action, local_result,
+                        client_ids, subject_ids):
+    """Bulk-query equivalent of the process_db_objects Python recursion.
+
+    Replaces ~N per-FK-node queries (where N scales with entity count) with
+    a fixed handful (~12-15) of bulk queries, including ~3 recursive CTEs
+    for the parts that need recursive traversal (Language ancestors,
+    DictionaryPerspectiveToField self-references, Entity self-+ link-
+    references).
+
+    Mutates local_result, client_ids, subject_ids to mirror the side
+    effects the original recursion would have produced.
+
+    Triggered when env XAL_BULK=1 (otherwise the original recursion runs).
+    """
+    from sqlalchemy import text
+
+    # Convenience: a row passes the action filter if (action != 'create')
+    # OR the row isn't marked deleted.
+    md_str = "and marked_for_deletion = false" if action == 'create' else ""
+
+    # Track every (cid, oid) we still need to fetch by table — accumulates
+    # across stages.
+    le_ids = set()           # LexicalEntry IDs (perspective + Entity link_)
+    ent_ids = set()          # Entity IDs (for PE/PR lookup)
+    pr_ids = set()           # ParserResult IDs (for Parser lookup)
+    parser_ids = set()       # Parser IDs
+    field_ids = set()        # Field IDs
+    gist_ids = set()         # TranslationGist IDs (collected from many sources)
+
+    # Per-stage timing
+    _stage_t0 = [time.time()]
+    def _t(label):
+        now_t = time.time()
+        log.warning(f"  bulk-walk timing  {label:<24s}  {now_t - _stage_t0[0]:6.2f}s")
+        _stage_t0[0] = now_t
+
+    def _add(table, rows, also_subject=False):
+        d = local_result.setdefault(table, {})
+        for r in rows:
+            client_ids.add(r.client_id)
+            d[key2str(r.client_id, r.object_id)] = as_dict(r)
+            if also_subject:
+                subject_ids.add((r.client_id, r.object_id))
+
+    def _filter_changed(rows):
+        """Filter rows by sync_point < extract(epoch from updated_at).
+
+        updated_at may be a datetime or already a float epoch depending
+        on the model's column type. Handle both.
+        """
+        sp = local_result['sync_point']
+        out = []
+        for r in rows:
+            u = r.updated_at
+            if u is None:
+                continue
+            if hasattr(u, 'timestamp'):
+                ut = u.timestamp()
+            else:
+                ut = float(u)
+            if ut > sp:
+                out.append(r)
+        return out
+
+    def _id_pairs_in(model, attr_cid, attr_oid, ids):
+        """Build a tuple_-IN filter for (cid, oid) pairs.
+
+        Use ids_to_id_query() (SQL VALUES subquery) instead of a literal
+        tuple list — postgres' parser hits stack-depth limits on
+        IN ((1,2),(3,4),...) with thousands of tuples; VALUES handles it
+        as a relation and scales cleanly.
+        """
+        ids_list = list(ids)
+        if not ids_list:
+            return False  # never match — caller should short-circuit
+        return tuple_(getattr(model, attr_cid), getattr(model, attr_oid)).in_(
+            ids_to_id_query(ids_list))
+
+    log.warning("=== bulk-walk: BEGIN ===")
+    # --- Stage 1: Perspective ---
+    pcid, poid = perspective_id
+    persp_filt = [
+        dbDictionaryPerspective.client_id == pcid,
+        dbDictionaryPerspective.object_id == poid,
+    ]
+    if action == 'create':
+        persp_filt.append(dbDictionaryPerspective.marked_for_deletion == False)
+    persp_rows = DBSession.query(dbDictionaryPerspective).filter(*persp_filt).all()
+    if not persp_rows:
+        return  # nothing to do
+    _add('DictionaryPerspective', _filter_changed(persp_rows), also_subject=True)
+    _t('persp')
+    persp = persp_rows[0]
+    for cid, oid in [
+        (persp.translation_gist_client_id, persp.translation_gist_object_id),
+        (persp.state_translation_gist_client_id, persp.state_translation_gist_object_id),
+    ]:
+        if cid is not None and oid is not None:
+            gist_ids.add((cid, oid))
+
+    # --- Stage 2: Dictionary ---
+    dict_filt = [
+        dbDictionary.client_id == persp.parent_client_id,
+        dbDictionary.object_id == persp.parent_object_id,
+    ]
+    if action == 'create':
+        dict_filt.append(dbDictionary.marked_for_deletion == False)
+    dict_rows = DBSession.query(dbDictionary).filter(*dict_filt).all()
+    _add('Dictionary', _filter_changed(dict_rows), also_subject=True)
+    _t('dict')
+    if dict_rows:
+        d = dict_rows[0]
+        for cid, oid in [
+            (d.translation_gist_client_id, d.translation_gist_object_id),
+            (d.state_translation_gist_client_id, d.state_translation_gist_object_id),
+        ]:
+            if cid is not None and oid is not None:
+                gist_ids.add((cid, oid))
+        lang_root = (d.parent_client_id, d.parent_object_id)
+    else:
+        lang_root = None
+
+    # --- Stage 3: Language ancestors via recursive CTE ---
+    if lang_root is not None and lang_root[0] is not None:
+        lang_sql = text(f"""
+            with recursive lang_walk as (
+                select * from language
+                 where client_id = :start_cid and object_id = :start_oid
+                   {md_str}
+                union
+                select L.* from language L, lang_walk
+                 where L.client_id = lang_walk.parent_client_id
+                   and L.object_id = lang_walk.parent_object_id
+                   {md_str.replace('marked_for_deletion', 'L.marked_for_deletion')}
+            )
+            select client_id, object_id from lang_walk
+        """)
+        lang_id_rows = DBSession.execute(
+            lang_sql, {'start_cid': lang_root[0], 'start_oid': lang_root[1]}
+        ).fetchall()
+        lang_id_pairs = [(r.client_id, r.object_id) for r in lang_id_rows]
+        if lang_id_pairs:
+            lang_filt = [_id_pairs_in(dbLanguage, 'client_id', 'object_id', lang_id_pairs)]
+            if action == 'create':
+                lang_filt.append(dbLanguage.marked_for_deletion == False)
+            lang_rows = DBSession.query(dbLanguage).filter(*lang_filt).all()
+            _add('Language', _filter_changed(lang_rows), also_subject=True)
+            for L in lang_rows:
+                if L.translation_gist_client_id is not None:
+                    gist_ids.add((L.translation_gist_client_id, L.translation_gist_object_id))
+    _t('lang')
+
+    # --- Stage 5: DictionaryPerspectiveToField (with self_ recursion) ---
+    dpf_sql = text(f"""
+        with recursive dpf_walk as (
+            select * from dictionaryperspectivetofield
+             where parent_client_id = :pcid and parent_object_id = :poid
+               {md_str}
+            union
+            select D.* from dictionaryperspectivetofield D, dpf_walk
+             where D.client_id = dpf_walk.self_client_id
+               and D.object_id = dpf_walk.self_object_id
+               {md_str.replace('marked_for_deletion', 'D.marked_for_deletion')}
+        )
+        select client_id, object_id from dpf_walk
+    """)
+    dpf_id_rows = DBSession.execute(dpf_sql, {'pcid': pcid, 'poid': poid}).fetchall()
+    dpf_id_pairs = [(r.client_id, r.object_id) for r in dpf_id_rows]
+    if dpf_id_pairs:
+        dpf_filt = [_id_pairs_in(dbDictionaryPerspectiveToField, 'client_id', 'object_id', dpf_id_pairs)]
+        if action == 'create':
+            dpf_filt.append(dbDictionaryPerspectiveToField.marked_for_deletion == False)
+        dpf_rows = DBSession.query(dbDictionaryPerspectiveToField).filter(*dpf_filt).all()
+        _add('DictionaryPerspectiveToField', _filter_changed(dpf_rows))
+        for D in dpf_rows:
+            if D.field_client_id is not None:
+                field_ids.add((D.field_client_id, D.field_object_id))
+    _t('dpf')
+
+    # --- Stage 6: Field ---
+    if field_ids:
+        f_filt = [_id_pairs_in(dbField, 'client_id', 'object_id', list(field_ids))]
+        if action == 'create':
+            f_filt.append(dbField.marked_for_deletion == False)
+        field_rows = DBSession.query(dbField).filter(*f_filt).all()
+        _add('Field', _filter_changed(field_rows))
+        for F in field_rows:
+            for cid, oid in [
+                (F.translation_gist_client_id, F.translation_gist_object_id),
+                (F.data_type_translation_gist_client_id, F.data_type_translation_gist_object_id),
+            ]:
+                if cid is not None and oid is not None:
+                    gist_ids.add((cid, oid))
+    _t('field')
+
+    # --- Stage 7: LexicalEntry for the perspective ---
+    le_filt = [
+        dbLexicalEntry.parent_client_id == pcid,
+        dbLexicalEntry.parent_object_id == poid,
+    ]
+    if action == 'create':
+        le_filt.append(dbLexicalEntry.marked_for_deletion == False)
+    le_rows = DBSession.query(dbLexicalEntry).filter(*le_filt).all()
+    _add('LexicalEntry', _filter_changed(le_rows))
+    for LE in le_rows:
+        le_ids.add((LE.client_id, LE.object_id))
+    _t('le')
+
+    # --- Stage 8: Entity (recursive: self_, link_) ---
+    if le_ids:
+        # Build VALUES list for LE IDs (postgres VALUES handles thousands fine)
+        le_values = ', '.join(f"({c}::bigint, {o}::bigint)" for c, o in le_ids)
+        # Postgres requires the recursive part of a recursive CTE to be a
+        # single SELECT (or UNION of selects, but not mixed with the
+        # non-recursive anchor). Combine self_ + link_ traversal into
+        # one recursive arm with OR.
+        e_md = md_str.replace('marked_for_deletion', 'e.marked_for_deletion')
+        ent_sql = text(f"""
+            with recursive
+              le_seed (cid, oid) as (values {le_values}),
+              ent_walk as (
+                select e.* from entity e, le_seed
+                 where e.parent_client_id = le_seed.cid
+                   and e.parent_object_id = le_seed.oid
+                   {e_md}
+                union
+                select e.* from entity e, ent_walk
+                 where {e_md.lstrip().lstrip('and ').strip()}
+                   and (
+                     (e.client_id = ent_walk.self_client_id
+                      and e.object_id = ent_walk.self_object_id)
+                  or (e.parent_client_id = ent_walk.link_client_id
+                      and e.parent_object_id = ent_walk.link_object_id)
+                   )
+              )
+            select client_id, object_id, link_client_id, link_object_id
+              from ent_walk
+        """)
+        ent_id_rows = DBSession.execute(ent_sql).fetchall()
+        _t('ent_recursive_cte')
+        ent_id_pairs = [(r.client_id, r.object_id) for r in ent_id_rows]
+        # Linked LE IDs from Entity link_
+        for r in ent_id_rows:
+            if r.link_client_id is not None and r.link_object_id is not None:
+                le_ids.add((r.link_client_id, r.link_object_id))
+        if ent_id_pairs:
+            e_filt = [_id_pairs_in(dbEntity, 'client_id', 'object_id', ent_id_pairs)]
+            if action == 'create':
+                e_filt.append(dbEntity.marked_for_deletion == False)
+            ent_rows = DBSession.query(dbEntity).filter(*e_filt).all()
+            _add('Entity', _filter_changed(ent_rows))
+            for E in ent_rows:
+                ent_ids.add((E.client_id, E.object_id))
+        _t('ent_orm_fetch')
+
+    # --- Stage 9: Re-fetch all LEs (now including link_'d ones) ---
+    if le_ids:
+        le_full_filt = [_id_pairs_in(dbLexicalEntry, 'client_id', 'object_id', list(le_ids))]
+        if action == 'create':
+            le_full_filt.append(dbLexicalEntry.marked_for_deletion == False)
+        le_rows_full = DBSession.query(dbLexicalEntry).filter(*le_full_filt).all()
+        # Append-only update — already-added entries get overwritten with same data
+        _add('LexicalEntry', _filter_changed(le_rows_full))
+    _t('le_full')
+
+    # --- Stage 10: PublishingEntity (1:1 by id with Entity) ---
+    if ent_ids:
+        pe_filt = [_id_pairs_in(dbPublishingEntity, 'client_id', 'object_id', list(ent_ids))]
+        # PE has no marked_for_deletion column; no filter
+        pe_rows = DBSession.query(dbPublishingEntity).filter(*pe_filt).all()
+        _add('PublishingEntity', _filter_changed(pe_rows))
+    _t('pe')
+
+    # --- Stage 11: ParserResult under entities (via entity_) ---
+    if ent_ids:
+        pr_filt = [
+            tuple_(dbParserResult.entity_client_id, dbParserResult.entity_object_id)
+                .in_(ids_to_id_query(list(ent_ids)))]
+        if action == 'create':
+            pr_filt.append(dbParserResult.marked_for_deletion == False)
+        pr_rows = DBSession.query(dbParserResult).filter(*pr_filt).all()
+        _add('ParserResult', _filter_changed(pr_rows))
+        for PR in pr_rows:
+            if PR.parser_client_id is not None:
+                parser_ids.add((PR.parser_client_id, PR.parser_object_id))
+    _t('pr')
+
+    # --- Stage 12: Parser ---
+    if parser_ids:
+        pa_filt = [_id_pairs_in(dbParser, 'client_id', 'object_id', list(parser_ids))]
+        # Parser has no marked_for_deletion (or does it?) — apply if available
+        if hasattr(dbParser, 'marked_for_deletion') and action == 'create':
+            pa_filt.append(dbParser.marked_for_deletion == False)
+        pa_rows = DBSession.query(dbParser).filter(*pa_filt).all()
+        _add('Parser', _filter_changed(pa_rows))
+    _t('parser')
+
+    # --- Stage 13: TranslationGist (all collected) ---
+    if gist_ids:
+        tg_filt = [_id_pairs_in(dbTranslationGist, 'client_id', 'object_id', list(gist_ids))]
+        if action == 'create':
+            tg_filt.append(dbTranslationGist.marked_for_deletion == False)
+        tg_rows = DBSession.query(dbTranslationGist).filter(*tg_filt).all()
+        _add('TranslationGist', _filter_changed(tg_rows), also_subject=True)
+    _t('tg')
+
+    # --- Stage 14: TranslationAtom (children of those gists) ---
+    if gist_ids:
+        ta_filt = [
+            tuple_(dbTranslationAtom.parent_client_id, dbTranslationAtom.parent_object_id)
+                .in_(ids_to_id_query(list(gist_ids)))]
+        if action == 'create':
+            ta_filt.append(dbTranslationAtom.marked_for_deletion == False)
+        ta_rows = DBSession.query(dbTranslationAtom).filter(*ta_filt).all()
+        _add('TranslationAtom', _filter_changed(ta_rows), also_subject=True)
+    _t('ta')
+    log.warning("=== bulk-walk: END ===")
+
+
 def _xal_leak_diagnose():
     """Dump diagnostic info about retained SQLAlchemy objects after a ListChanges call.
 
@@ -828,7 +1148,13 @@ def ListChanges(info, perspective_id, remote, sync_between, action, debug_flag=F
         local_result['sync_point'] = sync_point or get_sync_point()
 
         ##### Running main recursion from here #####
-        if process_db_objects(dbDictionaryPerspective, perspective_id, none) == FAILURE:
+        if os.environ.get('XAL_BULK') == '1':
+            # xal-leak: bulk-walk path (~12-15 queries instead of N-per-FK-node).
+            # Same semantics as the recursion below; populates local_result,
+            # client_ids, subject_ids identically.
+            _xal_leak_bulk_walk(perspective_id, sync_point, action,
+                                local_result, client_ids, subject_ids)
+        elif process_db_objects(dbDictionaryPerspective, perspective_id, none) == FAILURE:
             raise RuntimeError
 
         local_result['triumph'] = True
