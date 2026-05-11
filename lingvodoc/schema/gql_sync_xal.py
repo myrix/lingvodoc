@@ -662,7 +662,12 @@ def _xal_leak_bulk_walk(perspective_id, sync_point, action, local_result,
         # single SELECT (or UNION of selects, but not mixed with the
         # non-recursive anchor). Combine self_ + link_ traversal into
         # one recursive arm with OR.
-        e_md = md_str.replace('marked_for_deletion', 'e.marked_for_deletion')
+        # Anchor arm: optional "AND e.marked_for_deletion = false"
+        e_md_anchor = (
+            "and e.marked_for_deletion = false" if action == 'create' else "")
+        # Recursive arm: optional "e.marked_for_deletion = false AND " prefix
+        e_md_recur = (
+            "e.marked_for_deletion = false and " if action == 'create' else "")
         ent_sql = text(f"""
             create temporary table {ent_ids_table}
                 on commit drop as
@@ -675,19 +680,18 @@ def _xal_leak_bulk_walk(perspective_id, sync_point, action, local_result,
                   from entity e, le_seed
                  where e.parent_client_id = le_seed.cid
                    and e.parent_object_id = le_seed.oid
-                   {e_md}
+                   {e_md_anchor}
                 union
                 select e.client_id, e.object_id,
                        e.self_client_id, e.self_object_id,
                        e.link_client_id, e.link_object_id
                   from entity e, ent_walk
-                 where {e_md.lstrip().lstrip('and ').strip()}
-                   and (
-                     (e.client_id = ent_walk.self_client_id
-                      and e.object_id = ent_walk.self_object_id)
-                  or (e.parent_client_id = ent_walk.link_client_id
-                      and e.parent_object_id = ent_walk.link_object_id)
-                   )
+                 where {e_md_recur}(
+                         (e.client_id = ent_walk.self_client_id
+                          and e.object_id = ent_walk.self_object_id)
+                      or (e.parent_client_id = ent_walk.link_client_id
+                          and e.parent_object_id = ent_walk.link_object_id)
+                       )
               )
             select client_id, object_id, link_client_id, link_object_id
               from ent_walk
